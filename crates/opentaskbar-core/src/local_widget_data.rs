@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -124,7 +125,7 @@ impl LocalWidgetData {
         if draft.title.chars().count() > MAX_TITLE_CHARS
             || draft.body.chars().count() > MAX_NOTE_BODY_CHARS
         {
-            return Err(invalid_input("note draft exceeds the supported length"));
+            return Err(invalid_input("note_draft_too_long"));
         }
         if draft
             .note_id
@@ -132,7 +133,7 @@ impl LocalWidgetData {
         {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "draft note not found",
+                "draft_note_not_found",
             ));
         }
         self.quick_note_draft = Some(draft);
@@ -151,10 +152,10 @@ impl LocalWidgetData {
     ) -> io::Result<u64> {
         let title = valid_title(title)?;
         if body.chars().count() > MAX_NOTE_BODY_CHARS {
-            return Err(invalid_input("note body exceeds the supported length"));
+            return Err(invalid_input("note_body_too_long"));
         }
         if self.notes.len() >= MAX_QUICK_NOTES {
-            return Err(invalid_input("the quick note limit has been reached"));
+            return Err(invalid_input("quick_note_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.notes.push(QuickNote {
@@ -176,10 +177,10 @@ impl LocalWidgetData {
     ) -> io::Result<()> {
         let title = valid_title(title)?;
         if body.chars().count() > MAX_NOTE_BODY_CHARS {
-            return Err(invalid_input("note body exceeds the supported length"));
+            return Err(invalid_input("note_body_too_long"));
         }
         let Some(note) = self.notes.iter_mut().find(|note| note.id == id) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "note not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "note_not_found"));
         };
         note.title = title;
         note.body = body;
@@ -189,7 +190,7 @@ impl LocalWidgetData {
 
     pub fn set_note_pinned(&mut self, id: u64, pinned: bool) -> io::Result<()> {
         if !self.notes.iter().any(|note| note.id == id) {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "note not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "note_not_found"));
         }
         if pinned {
             for note in &mut self.notes {
@@ -202,7 +203,7 @@ impl LocalWidgetData {
     }
 
     pub fn delete_note(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.notes, id, "note")?;
+        remove_record(&mut self.notes, id, "note_not_found")?;
         if self
             .quick_note_draft
             .as_ref()
@@ -216,7 +217,7 @@ impl LocalWidgetData {
     pub fn add_task(&mut self, title: String, created_at_unix_ms: u64) -> io::Result<u64> {
         let title = valid_title(title)?;
         if self.tasks.len() >= MAX_TODO_TASKS {
-            return Err(invalid_input("the todo task limit has been reached"));
+            return Err(invalid_input("todo_task_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.tasks.push(TodoTask {
@@ -230,14 +231,14 @@ impl LocalWidgetData {
 
     pub fn set_task_completed(&mut self, id: u64, completed: bool) -> io::Result<()> {
         let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) else {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "task not found"));
+            return Err(io::Error::new(io::ErrorKind::NotFound, "task_not_found"));
         };
         task.completed = completed;
         Ok(())
     }
 
     pub fn delete_task(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.tasks, id, "task")
+        remove_record(&mut self.tasks, id, "task_not_found")
     }
 
     pub fn add_file_reference(
@@ -254,12 +255,12 @@ impl LocalWidgetData {
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                "file reference already exists",
+                "file_reference_already_exists",
             ));
         }
         let max_items = max_items.clamp(1, MAX_FILE_DROP_ITEMS);
         if self.file_drop_entries.len() >= max_items {
-            return Err(invalid_input("the file drop item limit has been reached"));
+            return Err(invalid_input("file_drop_limit_reached"));
         }
         let id = self.allocate_id()?;
         self.file_drop_entries.push(FileDropEntry {
@@ -271,7 +272,7 @@ impl LocalWidgetData {
     }
 
     pub fn delete_file_reference(&mut self, id: u64) -> io::Result<()> {
-        remove_record(&mut self.file_drop_entries, id, "file reference")
+        remove_record(&mut self.file_drop_entries, id, "file_reference_not_found")
     }
 
     pub fn clear_file_references(&mut self) {
@@ -306,9 +307,7 @@ impl LocalWidgetData {
                 .min_by_key(|(_, entry)| entry.captured_at_unix_ms)
                 .map(|(index, _)| index)
             else {
-                return Err(invalid_input(
-                    "the clipboard history item limit has been reached",
-                ));
+                return Err(invalid_input("clipboard_history_limit_reached"));
             };
             self.clipboard_history_entries.remove(oldest_unpinned);
         }
@@ -331,7 +330,7 @@ impl LocalWidgetData {
         else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                "clipboard history entry not found",
+                "clipboard_entry_not_found",
             ));
         };
         entry.pinned = pinned;
@@ -342,7 +341,7 @@ impl LocalWidgetData {
         remove_record(
             &mut self.clipboard_history_entries,
             id,
-            "clipboard history entry",
+            "clipboard_entry_not_found",
         )
     }
 
@@ -361,20 +360,20 @@ impl LocalWidgetData {
         let id = self.next_id;
         self.next_id = id
             .checked_add(1)
-            .ok_or_else(|| invalid_input("local record identifier space is exhausted"))?;
+            .ok_or_else(|| invalid_input("record_id_space_exhausted"))?;
         Ok(id)
     }
 
     fn validate(&self) -> io::Result<()> {
         if self.schema_version != SCHEMA_VERSION {
-            return Err(invalid_data("unsupported local widget data version"));
+            return Err(invalid_data("unsupported_data_version"));
         }
         if self.notes.len() > MAX_QUICK_NOTES
             || self.tasks.len() > MAX_TODO_TASKS
             || self.file_drop_entries.len() > MAX_FILE_DROP_ITEMS
             || self.clipboard_history_entries.len() > MAX_CLIPBOARD_HISTORY_ITEMS
         {
-            return Err(invalid_data("local widget data exceeds record limits"));
+            return Err(invalid_data("record_limits_exceeded"));
         }
         let mut ids = HashSet::with_capacity(
             self.notes.len()
@@ -388,7 +387,7 @@ impl LocalWidgetData {
             validate_record_id(note.id, &mut ids, &mut max_id)?;
             validate_title(&note.title).map_err(invalid_data)?;
             if note.body.chars().count() > MAX_NOTE_BODY_CHARS {
-                return Err(invalid_data("note body exceeds the supported length"));
+                return Err(invalid_data("note_body_too_long"));
             }
             pinned_count += usize::from(note.pinned);
         }
@@ -409,29 +408,23 @@ impl LocalWidgetData {
             if draft.title.chars().count() > MAX_TITLE_CHARS
                 || draft.body.chars().count() > MAX_NOTE_BODY_CHARS
             {
-                return Err(invalid_data("note draft exceeds the supported length"));
+                return Err(invalid_data("note_draft_too_long"));
             }
             if draft
                 .note_id
                 .is_some_and(|id| !self.notes.iter().any(|note| note.id == id))
             {
-                return Err(invalid_data("note draft references a missing note"));
+                return Err(invalid_data("draft_note_missing"));
             }
         }
         if pinned_count > 1 {
-            return Err(invalid_data("local widget data has multiple pinned notes"));
+            return Err(invalid_data("multiple_pinned_notes"));
         }
         if self.next_id <= max_id {
-            return Err(invalid_data(
-                "local widget data has an invalid next identifier",
-            ));
+            return Err(invalid_data("invalid_next_id"));
         }
         Ok(())
     }
-}
-
-pub fn load_local_widget_data() -> io::Result<LocalWidgetData> {
-    load_from(&crate::paths::local_widget_data_path())
 }
 
 pub fn load_from(path: &Path) -> io::Result<LocalWidgetData> {
@@ -447,9 +440,7 @@ pub fn load_from(path: &Path) -> io::Result<LocalWidgetData> {
         .take(MAX_DATA_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_DATA_BYTES {
-        return Err(invalid_data(
-            "local widget data file exceeds the supported size",
-        ));
+        return Err(invalid_data("data_file_too_large"));
     }
     load_tolerant(&bytes)
 }
@@ -466,10 +457,10 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
     let value: Value = serde_json::from_slice(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let Some(root) = value.as_object() else {
-        return Err(invalid_data("local widget data root is not an object"));
+        return Err(invalid_data("data_root_not_object"));
     };
     if root.get("schema_version").and_then(Value::as_u64) != Some(u64::from(SCHEMA_VERSION)) {
-        return Err(invalid_data("unsupported local widget data version"));
+        return Err(invalid_data("unsupported_data_version"));
     }
 
     let mut data = LocalWidgetData::default();
@@ -486,7 +477,9 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.notes.len() >= MAX_QUICK_NOTES {
             break;
         }
-        let Ok(note) = serde_json::from_value::<QuickNote>(item.clone()) else {
+        // Deserialize from the borrowed `Value` instead of cloning it: the
+        // parsed record owns its strings, the tree entry does not.
+        let Ok(note) = QuickNote::deserialize(item) else {
             continue;
         };
         if note.id == 0
@@ -514,7 +507,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.tasks.len() >= MAX_TODO_TASKS {
             break;
         }
-        let Ok(task) = serde_json::from_value::<TodoTask>(item.clone()) else {
+        let Ok(task) = TodoTask::deserialize(item) else {
             continue;
         };
         if task.id == 0 || !ids.insert(task.id) || validate_title(&task.title).is_err() {
@@ -528,7 +521,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.file_drop_entries.len() >= MAX_FILE_DROP_ITEMS {
             break;
         }
-        let Ok(entry) = serde_json::from_value::<FileDropEntry>(item.clone()) else {
+        let Ok(entry) = FileDropEntry::deserialize(item) else {
             continue;
         };
         if entry.id == 0 || !ids.insert(entry.id) || validate_file_path(&entry.path).is_err() {
@@ -542,7 +535,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
         if data.clipboard_history_entries.len() >= MAX_CLIPBOARD_HISTORY_ITEMS {
             break;
         }
-        let Ok(entry) = serde_json::from_value::<ClipboardHistoryEntry>(item.clone()) else {
+        let Ok(entry) = ClipboardHistoryEntry::deserialize(item) else {
             continue;
         };
         if entry.id == 0
@@ -559,7 +552,7 @@ fn load_tolerant(bytes: &[u8]) -> io::Result<LocalWidgetData> {
     if let Some(draft) = root
         .get("quick_note_draft")
         .filter(|draft| !draft.is_null())
-        .and_then(|draft| serde_json::from_value::<QuickNoteDraft>(draft.clone()).ok())
+        .and_then(|draft| QuickNoteDraft::deserialize(draft).ok())
         && draft.title.chars().count() <= MAX_TITLE_CHARS
         && draft.body.chars().count() <= MAX_NOTE_BODY_CHARS
         && draft
@@ -585,25 +578,120 @@ pub fn save_to(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     save_to_locked(path, data)
 }
 
-/// Loads the latest data, applies `edit`, and saves — all under the cross-process
+/// Identity of the on-disk widget data file.
+///
+/// A cached in-memory snapshot may only stand in for a re-read while this stamp
+/// still matches the file. Every save replaces the file, so a concurrent
+/// writer's transaction always changes it (length or timestamps, and on top of
+/// that the creation time on Windows / the inode on Unix, which stay distinct
+/// even when a filesystem's timestamp resolution is coarse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataFileStamp {
+    /// No data file exists; the empty default is the on-disk state.
+    Missing,
+    /// The data file exists with this metadata.
+    Present {
+        len: u64,
+        modified: Option<SystemTime>,
+        #[cfg(windows)]
+        created: Option<SystemTime>,
+        #[cfg(unix)]
+        inode: u64,
+        #[cfg(unix)]
+        changed: (i64, i64),
+    },
+}
+
+impl DataFileStamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self::Present {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(windows)]
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+/// Current stamp of `path`; `Missing` is a normal state, not an error.
+fn data_file_stamp(path: &Path) -> io::Result<DataFileStamp> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(DataFileStamp::of(&metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DataFileStamp::Missing),
+        Err(error) => Err(error),
+    }
+}
+
+/// Loads the data file together with the stamp of the exact version that was read.
+///
+/// `None` means the file changed between the read and the stamp, so the snapshot
+/// cannot be trusted to match the file; the next transaction re-reads instead.
+pub fn load_with_stamp(path: &Path) -> io::Result<(LocalWidgetData, Option<DataFileStamp>)> {
+    let before = data_file_stamp(path)?;
+    let data = load_from(path)?;
+    let after = data_file_stamp(path)?;
+    Ok((data, (before == after).then_some(after)))
+}
+
+/// Loads the latest data, applies `edit`, and saves - all under the cross-process
 /// write lock. This is the lost-update-free counterpart to load-modify-save through a
 /// caller-held snapshot: a concurrent writer's records are re-read before the edit is
 /// applied, never overwritten by a stale copy.
+///
+/// `data`/`stamp` are the caller's cached snapshot and the stamp it was loaded or
+/// saved with. While the stamp matches the file under the lock the snapshot is
+/// edited in place instead of re-reading and re-parsing the whole file; any other
+/// writer's save changes the stamp and still forces a re-read first. Durability is
+/// unchanged: the edited snapshot is written to a temporary file, fsynced and
+/// atomically replaced before this returns. Transactions are deliberately not
+/// coalesced: callers publish their result only after this returns, so delaying the
+/// fsync would break "a committed transaction survives a crash".
 pub fn update_from<T>(
     path: &Path,
+    data: &mut LocalWidgetData,
+    stamp: &mut Option<DataFileStamp>,
     edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
 ) -> io::Result<T> {
     let _lock = crate::settings::lock_settings_write(path)?;
-    let mut data = load_from(path)?;
-    let result = edit(&mut data)?;
-    save_to_locked(path, &data)?;
+    let current = data_file_stamp(path)?;
+    if *stamp != Some(current) {
+        let loaded = load_from(path)?;
+        let after = data_file_stamp(path)?;
+        *data = loaded;
+        *stamp = (current == after).then_some(after);
+    }
+    let result = match edit(data) {
+        Ok(result) => result,
+        Err(error) => {
+            restore_snapshot(path, data, stamp);
+            return Err(error);
+        }
+    };
+    if let Err(error) = save_to_locked(path, data) {
+        restore_snapshot(path, data, stamp);
+        return Err(error);
+    }
+    *stamp = Some(data_file_stamp(path)?);
     Ok(result)
 }
 
-pub fn update_local_widget_data<T>(
-    edit: impl FnOnce(&mut LocalWidgetData) -> io::Result<T>,
-) -> io::Result<T> {
-    update_from(&crate::paths::local_widget_data_path(), edit)
+/// Replaces a snapshot an edit or save may have changed with the file's content.
+///
+/// The file is the authority. When it cannot be read, the cache is dropped so the
+/// next transaction re-reads (and fails safely) instead of persisting a
+/// half-applied edit.
+fn restore_snapshot(path: &Path, data: &mut LocalWidgetData, stamp: &mut Option<DataFileStamp>) {
+    *stamp = None;
+    if let Ok((fresh, fresh_stamp)) = load_with_stamp(path) {
+        *data = fresh;
+        *stamp = fresh_stamp;
+    }
 }
 
 fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
@@ -611,9 +699,7 @@ fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     let serialized = serde_json::to_vec_pretty(data)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if serialized.len() as u64 > MAX_DATA_BYTES {
-        return Err(invalid_input(
-            "local widget data exceeds the supported size",
-        ));
+        return Err(invalid_input("data_too_large"));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -632,10 +718,6 @@ fn save_to_locked(path: &Path, data: &LocalWidgetData) -> io::Result<()> {
     result
 }
 
-pub fn save_local_widget_data(data: &LocalWidgetData) -> io::Result<()> {
-    save_to(&crate::paths::local_widget_data_path(), data)
-}
-
 fn valid_title(title: String) -> io::Result<String> {
     let title = title.trim().to_owned();
     validate_title(&title).map_err(invalid_input)?;
@@ -644,10 +726,10 @@ fn valid_title(title: String) -> io::Result<String> {
 
 fn validate_title(title: &str) -> Result<(), &'static str> {
     if title.trim().is_empty() {
-        return Err("title cannot be empty");
+        return Err("title_empty");
     }
     if title.chars().count() > MAX_TITLE_CHARS {
-        return Err("title exceeds the supported length");
+        return Err("title_too_long");
     }
     Ok(())
 }
@@ -657,10 +739,10 @@ fn validate_file_path(path: &str) -> Result<(), &'static str> {
         || path.chars().count() > MAX_FILE_PATH_CHARS
         || path.chars().any(char::is_control)
     {
-        return Err("file path is empty or exceeds the supported length");
+        return Err("file_path_invalid");
     }
     if !Path::new(path).is_absolute() {
-        return Err("file path must be absolute");
+        return Err("file_path_not_absolute");
     }
     Ok(())
 }
@@ -683,7 +765,7 @@ fn validate_clipboard_content(content: &ClipboardEntryContent) -> Result<(), &'s
         {
             Ok(())
         }
-        _ => Err("clipboard content is empty, unsupported, or exceeds the supported length"),
+        _ => Err("clipboard_content_invalid"),
     }
 }
 
@@ -712,30 +794,25 @@ fn validate_clipboard_source(source: Option<&str>) -> Result<(), &'static str> {
         || source.contains('/')
         || source.contains('\\')
     {
-        return Err("clipboard source name is invalid");
+        return Err("clipboard_source_invalid");
     }
     Ok(())
 }
 
 fn validate_record_id(id: u64, ids: &mut HashSet<u64>, max_id: &mut u64) -> io::Result<()> {
     if id == 0 || !ids.insert(id) {
-        return Err(invalid_data(
-            "local widget data has a duplicate or invalid identifier",
-        ));
+        return Err(invalid_data("duplicate_or_invalid_id"));
     }
     *max_id = (*max_id).max(id);
     Ok(())
 }
 
-fn remove_record<T>(records: &mut Vec<T>, id: u64, kind: &str) -> io::Result<()>
+fn remove_record<T>(records: &mut Vec<T>, id: u64, code: &'static str) -> io::Result<()>
 where
     T: HasId,
 {
     let Some(index) = records.iter().position(|record| record.id() == id) else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{kind} not found"),
-        ));
+        return Err(io::Error::new(io::ErrorKind::NotFound, code));
     };
     records.remove(index);
     Ok(())
@@ -769,12 +846,14 @@ impl HasId for ClipboardHistoryEntry {
     }
 }
 
-fn invalid_input(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+/// Error payloads are stable snake_case codes, never user-facing text: the UI
+/// maps `io::ErrorKind` to localized keys, and these codes only appear in logs.
+fn invalid_input(code: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, code)
 }
 
-fn invalid_data(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+fn invalid_data(code: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, code)
 }
 
 #[cfg(test)]

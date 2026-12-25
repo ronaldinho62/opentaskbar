@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn restore_moves_only_the_owned_test_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+
+    struct Window(HWND);
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: this test owns the hidden window on the current thread.
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+
+    let class = opentaskbar_core::wide("STATIC");
+    // SAFETY: create a hidden, unfocused window owned by this test.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            10,
+            20,
+            30,
+            40,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    let window = Window(hwnd);
+    let position = FlyoutPosition {
+        hwnd: hwnd as usize,
+        pid: std::process::id(),
+        left: 40,
+        top: 50,
+    };
+    assert!(!move_back(FlyoutPosition { pid: 0, ..position }));
+    assert!(move_back(position));
+    let mut rect = RECT::default();
+    // SAFETY: the test window is still alive.
+    assert_ne!(unsafe { GetWindowRect(window.0, &raw mut rect) }, 0);
+    assert_eq!((rect.left, rect.top), (40, 50));
+}
+
+#[test]
 fn generation_only_advances_on_restore() {
     set_enabled(Some(true));
     assert!(is_enabled());
@@ -106,19 +154,25 @@ fn journaled_flyout_hosts_are_shared_with_reposition_discovery() {
 }
 
 #[test]
-fn both_flyout_writers_use_the_same_temporary_file_name() {
+fn both_flyout_writers_use_the_same_temporary_file_scheme() {
     let journal = journal_path();
     assert_eq!(
         journal,
         opentaskbar_core::paths::journal_path("flyout-positions.txt")
     );
     assert_eq!(journal.file_name().unwrap(), "flyout-positions.txt");
-    assert_eq!(temp_path(&journal), flyout_journal::tmp_path(&journal));
-    assert!(
-        temp_path(&journal)
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy() == "flyout-positions.txt.tmp")
-    );
+    // Both writers delegate to the shared unique-temp helper: same scheme,
+    // and each call is unique so racing writers never share a temp file.
+    let first = temp_path(&journal);
+    let second = flyout_journal::tmp_path(&journal);
+    assert_ne!(first, second);
+    for tmp in [&first, &second] {
+        assert_eq!(tmp.parent(), journal.parent());
+        assert!(tmp.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with("flyout-positions.txt.tmp-")
+        }));
+    }
     assert_eq!(
         opentaskbar_core::paths::settings_path(),
         opentaskbar_core::paths::shared_app_data_dir().join("settings.json")
@@ -144,4 +198,28 @@ fn executable_names_match_whole_file_name() {
         r"C:\Temp\startmenuexperiencehost.exe.bak",
         &names
     ));
+    let wide = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+    assert!(utf16_exe_name_matches(
+        &wide(r"C:\Windows\SystemApps\StartMenuExperienceHost.exe"),
+        &names
+    ));
+    assert!(!utf16_exe_name_matches(
+        &wide(r"C:\Temp\evil-startmenuexperiencehost.exe"),
+        &names
+    ));
+    assert!(!utf16_exe_name_matches(
+        &wide(r"C:\Temp\startmenuexperiencehost.exe.bak"),
+        &names
+    ));
+}
+
+#[test]
+fn a_closed_flyout_window_leaves_nothing_to_restore() {
+    let closed = FlyoutPosition {
+        hwnd: usize::MAX,
+        pid: std::process::id(),
+        left: 0,
+        top: 0,
+    };
+    assert!(!still_owned(closed));
 }

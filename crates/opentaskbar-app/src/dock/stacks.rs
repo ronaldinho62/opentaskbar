@@ -1,5 +1,6 @@
 use crate::dock::*;
 use crate::ui::flyout::FlyoutButton;
+pub use opentaskbar_platform::monitors::strip_display_prefix;
 
 #[derive(Eq, PartialEq)]
 pub struct HeapStackEntry {
@@ -93,12 +94,6 @@ pub fn read_stack_entries_bounded(
         .map(|item| item.entry)
         .collect();
     Some((ordered, total_count))
-}
-
-/// Reads one folder stack: visible (non-hidden, non-system, non-temp) children,
-/// bounded to the top `STACK_FLYOUT_MAX_ITEMS` entries. `None` when unreadable.
-pub fn read_stack_entries(path: &str) -> Option<Vec<layout::StackEntry>> {
-    read_stack_entries_bounded(path, layout::STACK_FLYOUT_MAX_ITEMS).map(|(entries, _)| entries)
 }
 
 /// Canonical string key for a folder stack path (pure string normalization, zero disk I/O).
@@ -298,7 +293,15 @@ pub fn flyout_icon_from_tuple((width, height, bgra): (u32, u32, Vec<u8>)) -> Fly
     FlyoutIcon {
         width,
         height,
-        bgra,
+        bgra: bgra.into(),
+    }
+}
+
+pub fn flyout_icon_from_raw(raw: RawIcon) -> FlyoutIcon {
+    FlyoutIcon {
+        width: raw.width,
+        height: raw.height,
+        bgra: raw.pixels,
     }
 }
 
@@ -315,13 +318,19 @@ pub fn build_stack_flyout_spec(
     });
     match state {
         StackEntriesState::Loading => {
-            blocks.push(FlyoutBlock::Note(loc::t("QuickLoading")));
+            blocks.push(FlyoutBlock::Note(std::borrow::Cow::Borrowed(loc::t(
+                loc::Key::QuickLoading,
+            ))));
         }
         StackEntriesState::Unreadable => {
-            blocks.push(FlyoutBlock::Note(loc::t("SystemDataUnavailable")));
+            blocks.push(FlyoutBlock::Note(std::borrow::Cow::Borrowed(loc::t(
+                loc::Key::SystemDataUnavailable,
+            ))));
         }
         StackEntriesState::Ready([]) => {
-            blocks.push(FlyoutBlock::Note(loc::t("StackEmpty")));
+            blocks.push(FlyoutBlock::Note(std::borrow::Cow::Borrowed(loc::t(
+                loc::Key::StackEmpty,
+            ))));
         }
         StackEntriesState::Ready(shown) => {
             for entry in shown {
@@ -337,14 +346,16 @@ pub fn build_stack_flyout_spec(
                             Path::new(&entry.path),
                             entry.is_dir,
                         )
-                        .map(flyout_icon_from_tuple)
+                        .map(flyout_icon_from_raw)
                     });
                 blocks.push(FlyoutBlock::ActionRow {
                     id: row_ids.id_for(&entry.path),
                     // `T3 Code (Beta).lnk` reads as `T3 Code (Beta)`; launching
                     // still uses `entry.path` (the full shortcut path).
                     title: stack_entry_display_name(&entry.name),
-                    subtitle: entry.is_dir.then(|| loc::t("FolderLabel")),
+                    subtitle: entry
+                        .is_dir
+                        .then(|| loc::t(loc::Key::FolderLabel).to_owned()),
                     badge: None,
                     icon,
                     destructive: false,
@@ -355,12 +366,12 @@ pub fn build_stack_flyout_spec(
     blocks.push(FlyoutBlock::Separator);
     blocks.push(FlyoutBlock::ButtonBar(vec![FlyoutButton::new(
         STACK_FLYOUT_OPEN_FOLDER_ID,
-        loc::t("OpenFolderInExplorer"),
+        loc::t(loc::Key::OpenFolderInExplorer),
         false,
     )]));
     FlyoutSpec {
         atmosphere: None,
-        title: label.to_owned(),
+        title: std::borrow::Cow::Owned(label.to_owned()),
         subtitle: Some(path.to_owned()),
         width_dips: 320.0,
         blocks,
@@ -369,10 +380,6 @@ pub fn build_stack_flyout_spec(
 
 pub fn open_folder_in_explorer(path: &str) {
     pins::launch_with_args("explorer.exe".to_owned(), format!("\"{path}\""));
-}
-
-pub fn strip_display_prefix(value: &str) -> &str {
-    value.trim().trim_start_matches(r"\\.\").trim()
 }
 
 /// Folder-stack row title: the file name without a shortcut's `.lnk` / `.url`

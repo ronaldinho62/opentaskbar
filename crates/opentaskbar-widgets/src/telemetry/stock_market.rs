@@ -1,10 +1,13 @@
 use crate::telemetry::*;
-use opentaskbar_core::settings::StockMarketPeriod;
+use opentaskbar_core::settings::{
+    StockMarketPeriod, is_us_stock_exchange, stock_exchange_yahoo_suffix,
+};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const MARKET_DATA_HOST: &str = "api.marketdata.app";
+const YAHOO_FINANCE_HOST: &str = "query1.finance.yahoo.com";
 const SEC_TICKERS_HOST: &str = "www.sec.gov";
 const SEC_TICKERS_PATH: &str = "/files/company_tickers.json";
 const SEC_USER_AGENT: &str = concat!(
@@ -43,10 +46,6 @@ pub struct StockCandle {
     pub close: f64,
 }
 
-pub const ISLAND_STOCKS: [&str; 10] = [
-    "AAPL", "NVDA", "MSFT", "TSLA", "GOOGL", "AMZN", "META", "NFLX", "AMD", "SPOT",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockListQuote {
     pub symbol: String,
@@ -54,9 +53,32 @@ pub struct StockListQuote {
     pub change_percent: Option<f64>,
 }
 
+/// Independent caches of additional Stock Market symbols, keyed by their dock widget ID
+/// (`stockmarket:NVDA`).
+#[derive(Debug, Default)]
+pub struct StockMarketCaches {
+    caches: std::collections::BTreeMap<String, Arc<Mutex<StockMarketCache>>>,
+}
+
+impl StockMarketCaches {
+    pub fn cache_for(&mut self, id: &str) -> Arc<Mutex<StockMarketCache>> {
+        Arc::clone(self.caches.entry(id.to_ascii_lowercase()).or_default())
+    }
+
+    pub fn retain_ids(&mut self, ids: &[String]) {
+        self.caches
+            .retain(|key, _| ids.iter().any(|id| id.eq_ignore_ascii_case(key)));
+    }
+
+    pub fn clear(&mut self) {
+        self.caches.clear();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StockMarketSnapshot {
     pub symbol: String,
+    pub currency: Option<String>,
     pub smart_mid: f64,
     pub list: Vec<StockListQuote>,
     pub smart_mid_change_percent: Option<f64>,
@@ -71,6 +93,7 @@ pub struct StockMarketSnapshot {
 #[derive(Clone, Debug)]
 pub struct StockMarketCache {
     pub symbol: String,
+    pub exchange: String,
     pub period: StockMarketPeriod,
     pub snapshot: Option<StockMarketSnapshot>,
     pub status: StockMarketStatus,
@@ -86,6 +109,7 @@ impl Default for StockMarketCache {
     fn default() -> Self {
         Self {
             symbol: String::new(),
+            exchange: String::new(),
             period: StockMarketPeriod::Day,
             snapshot: None,
             status: StockMarketStatus::Idle,
@@ -111,6 +135,7 @@ enum StockMarketFetchError {
 
 struct StockMarketRefreshRequest<'a> {
     symbol: &'a str,
+    exchange: &'a str,
     credential_revision: u32,
     refresh_minutes: u32,
     period: StockMarketPeriod,
@@ -118,34 +143,36 @@ struct StockMarketRefreshRequest<'a> {
     include_list: bool,
 }
 
-/// Reads Market Data only when the widget is enabled and refresh is due. The API key is
-/// decrypted on the worker and sent only in the Authorization header.
+/// Reads stock market data when the widget is enabled and refresh is due.
+/// US exchanges use MarketData.app when an API key is configured; all other exchanges
+/// (and unconfigured US lookups) use Yahoo Finance without requiring an API key.
+#[allow(clippy::too_many_arguments)]
 pub fn refresh_stock_market(
     cache: &Arc<Mutex<StockMarketCache>>,
     symbol: &str,
+    exchange: &str,
     credential_revision: u32,
     refresh_minutes: u32,
     period: StockMarketPeriod,
     force: bool,
     include_list: bool,
 ) {
+    let exchange_owned = exchange.trim().to_ascii_uppercase();
     refresh_stock_market_with(
         cache,
         StockMarketRefreshRequest {
             symbol,
+            exchange: &exchange_owned,
             credential_revision,
             refresh_minutes,
             period,
             force,
             include_list,
         },
-        move |symbol, period| fetch_stock_market_snapshot(symbol, period, include_list),
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
+        move |symbol, exchange, period| {
+            fetch_stock_market_snapshot(symbol, exchange, period, include_list)
         },
+        spawn_named,
     );
 }
 
@@ -155,7 +182,11 @@ fn refresh_stock_market_with<F, S>(
     fetch: F,
     spawn: S,
 ) where
-    F: FnOnce(String, StockMarketPeriod) -> Result<StockMarketSnapshot, StockMarketFetchError>
+    F: FnOnce(
+            String,
+            String,
+            StockMarketPeriod,
+        ) -> Result<StockMarketSnapshot, StockMarketFetchError>
         + Send
         + 'static,
     S: FnOnce(String, Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
@@ -167,6 +198,7 @@ fn refresh_stock_market_with<F, S>(
         }
         return;
     };
+    let exchange = request.exchange.trim().to_ascii_uppercase();
 
     let now = Instant::now();
     let generation = {
@@ -174,11 +206,13 @@ fn refresh_stock_market_with<F, S>(
             return;
         };
         if guard.symbol != symbol
+            || guard.exchange != exchange
             || guard.period != request.period
             || guard.credential_revision != request.credential_revision
         {
             clear_stock_market_cache(&mut guard);
             guard.symbol.clone_from(&symbol);
+            guard.exchange.clone_from(&exchange);
             guard.period = request.period;
             guard.credential_revision = request.credential_revision;
         }
@@ -207,9 +241,10 @@ fn refresh_stock_market_with<F, S>(
 
     let worker_cache = Arc::clone(cache);
     let worker_symbol = symbol.clone();
+    let worker_exchange = exchange.clone();
     let worker_period = request.period;
     let work = Box::new(move || {
-        let result = fetch(worker_symbol.clone(), worker_period);
+        let result = fetch(worker_symbol.clone(), worker_exchange, worker_period);
         complete_stock_market_fetch(
             &worker_cache,
             generation,
@@ -234,6 +269,7 @@ fn refresh_stock_market_with<F, S>(
 pub fn clear_stock_market_cache(cache: &mut StockMarketCache) {
     cache.generation = cache.generation.wrapping_add(1);
     cache.symbol.clear();
+    cache.exchange.clear();
     cache.period = StockMarketPeriod::Day;
     cache.snapshot = None;
     cache.status = StockMarketStatus::Idle;
@@ -325,39 +361,163 @@ fn record_stock_market_failure(
     }
 }
 
+pub(crate) fn yahoo_symbol_for_exchange(symbol: &str, exchange: &str) -> String {
+    let trimmed = symbol.trim().to_ascii_uppercase();
+    if trimmed.contains('.') {
+        return trimmed;
+    }
+    let suffix = stock_exchange_yahoo_suffix(exchange);
+    if suffix.is_empty() {
+        trimmed
+    } else {
+        format!("{trimmed}{suffix}")
+    }
+}
+
+fn yahoo_chart_params(period: StockMarketPeriod) -> (&'static str, &'static str) {
+    match period {
+        StockMarketPeriod::Day => ("1d", "15m"),
+        StockMarketPeriod::Week => ("5d", "60m"),
+        StockMarketPeriod::Month => ("1mo", "1d"),
+        StockMarketPeriod::Year => ("1y", "1d"),
+    }
+}
+
+fn fetch_yahoo_stock_market_snapshot(
+    symbol: &str,
+    exchange: &str,
+    period: StockMarketPeriod,
+) -> Result<StockMarketSnapshot, StockMarketFetchError> {
+    let yahoo_symbol = yahoo_symbol_for_exchange(symbol, exchange);
+    let (range, interval) = yahoo_chart_params(period);
+    let path = format!(
+        "/v8/finance/chart/{yahoo_symbol}?range={range}&interval={interval}&includePrePost=false"
+    );
+    let (status, body, retry_after) = winhttp_json(
+        "GET",
+        YAHOO_FINANCE_HOST,
+        &path,
+        &[("User-Agent", MARKET_DATA_USER_AGENT)],
+        None,
+    )
+    .ok_or(StockMarketFetchError::Failed)?;
+    if body.len() > MAX_MARKET_DATA_RESPONSE_BYTES {
+        return Err(StockMarketFetchError::Failed);
+    }
+    match status {
+        200 => {}
+        404 => return Err(StockMarketFetchError::NoData),
+        429 => return Err(StockMarketFetchError::RateLimited(retry_after)),
+        _ => return Err(StockMarketFetchError::Failed),
+    }
+    let json: Value = serde_json::from_str(&body).map_err(|_| StockMarketFetchError::Failed)?;
+    parse_yahoo_stock_chart_json(&json, symbol)
+}
+
+fn parse_yahoo_stock_chart_json(
+    json: &Value,
+    symbol: &str,
+) -> Result<StockMarketSnapshot, StockMarketFetchError> {
+    let result = json
+        .get("chart")
+        .and_then(|c| c.get("result"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or(StockMarketFetchError::NoData)?;
+    let meta = result.get("meta").ok_or(StockMarketFetchError::NoData)?;
+    let currency = meta
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_ascii_uppercase);
+    let price = meta
+        .get("regularMarketPrice")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or(StockMarketFetchError::NoData)?;
+    let previous_close = meta
+        .get("chartPreviousClose")
+        .or_else(|| meta.get("previousClose"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let change_percent = previous_close.map(|prev| ((price - prev) / prev) * 100.0);
+    let updated_unix = meta
+        .get("regularMarketTime")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(unix_now_secs);
+
+    let mut candles = Vec::new();
+    if let (Some(timestamps), Some(quote)) = (
+        result.get("timestamp").and_then(Value::as_array),
+        result
+            .get("indicators")
+            .and_then(|i| i.get("quote"))
+            .and_then(Value::as_array)
+            .and_then(|q| q.first()),
+    ) {
+        let opens = quote.get("open").and_then(Value::as_array);
+        let highs = quote.get("high").and_then(Value::as_array);
+        let lows = quote.get("low").and_then(Value::as_array);
+        let closes = quote.get("close").and_then(Value::as_array);
+        if let (Some(opens), Some(highs), Some(lows), Some(closes)) = (opens, highs, lows, closes) {
+            for (idx, ts) in timestamps.iter().enumerate() {
+                let (Some(t), Some(o), Some(h), Some(l), Some(c)) = (
+                    ts.as_u64(),
+                    opens.get(idx).and_then(Value::as_f64),
+                    highs.get(idx).and_then(Value::as_f64),
+                    lows.get(idx).and_then(Value::as_f64),
+                    closes.get(idx).and_then(Value::as_f64),
+                ) else {
+                    continue;
+                };
+                if o.is_finite() && h.is_finite() && l.is_finite() && c.is_finite() {
+                    candles.push(StockCandle {
+                        timestamp_unix: t,
+                        open: o,
+                        high: h,
+                        low: l,
+                        close: c,
+                    });
+                }
+            }
+        }
+    }
+    if candles.len() > MAX_STOCK_CANDLES {
+        let start = candles.len() - MAX_STOCK_CANDLES;
+        candles.drain(..start);
+    }
+
+    Ok(StockMarketSnapshot {
+        symbol: symbol.to_owned(),
+        currency,
+        list: Vec::new(),
+        smart_mid: price,
+        smart_mid_change_percent: change_percent,
+        previous_close,
+        smart_mid_updated_unix: updated_unix,
+        last_trade: Some(price),
+        last_trade_updated_unix: Some(updated_unix),
+        candles,
+        retrieved_at_unix: unix_now_secs(),
+    })
+}
+
 fn fetch_stock_market_snapshot(
     symbol: String,
+    exchange: String,
     period: StockMarketPeriod,
-    include_list: bool,
+    _include_list: bool,
 ) -> Result<StockMarketSnapshot, StockMarketFetchError> {
-    let api_key = read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET)
-        .filter(|key| !key.trim().is_empty())
-        .ok_or(StockMarketFetchError::Unconfigured)?;
-    let mut symbols = vec![symbol.as_str()];
-    if include_list {
-        symbols.extend(ISLAND_STOCKS.into_iter().filter(|s| *s != symbol));
+    let api_key =
+        read_dpapi_secret(STOCK_MARKET_API_KEY_SECRET).filter(|key| !key.trim().is_empty());
+    if !is_us_stock_exchange(&exchange) || api_key.is_none() {
+        return fetch_yahoo_stock_market_snapshot(&symbol, &exchange, period);
     }
-    let path = if include_list {
-        format!("/v1/stocks/prices/?symbols={}", symbols.join(","))
-    } else {
-        format!("/v1/stocks/prices/{symbol}/")
-    };
+    let api_key = api_key.ok_or(StockMarketFetchError::Unconfigured)?;
+    let path = format!("/v1/stocks/prices/{symbol}/");
     let prices = request_market_data(&path, &api_key)?;
-    let list = if include_list {
-        symbols
-            .iter()
-            .filter_map(|ticker| {
-                let price = parse_stock_price(&prices, ticker).ok()?;
-                Some(StockListQuote {
-                    symbol: (*ticker).to_owned(),
-                    price: price.mid,
-                    change_percent: price.change_percent,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let list = Vec::new();
     let smart_mid = parse_stock_price(&prices, &symbol)?;
     let quotes = request_market_data(&format!("/v1/stocks/quotes/{symbol}/"), &api_key)?;
     let quote = parse_stock_quote(&quotes, &symbol)?;
@@ -370,6 +530,7 @@ fn fetch_stock_market_snapshot(
         .filter(|close| close.is_finite() && *close > 0.0);
     Ok(StockMarketSnapshot {
         symbol,
+        currency: Some("USD".to_owned()),
         list,
         smart_mid: smart_mid.mid,
         smart_mid_change_percent: smart_mid.change_percent,
@@ -378,7 +539,7 @@ fn fetch_stock_market_snapshot(
         last_trade: quote.last,
         last_trade_updated_unix: quote.updated_unix,
         candles,
-        retrieved_at_unix: current_unix_seconds(),
+        retrieved_at_unix: unix_now_secs(),
     })
 }
 
@@ -575,7 +736,7 @@ fn json_u64(value: &Value) -> Option<u64> {
 }
 
 fn stock_candle_path(symbol: &str, period: StockMarketPeriod) -> String {
-    let now = current_unix_seconds();
+    let now = unix_now_secs();
     let (range_seconds, resolution, adjustment) = match period {
         StockMarketPeriod::Day => (86_400, "15", ""),
         StockMarketPeriod::Week => (7 * 86_400, "60", ""),
@@ -596,84 +757,135 @@ fn normalize_stock_symbol(value: &str) -> Option<String> {
     .then_some(symbol)
 }
 
-fn current_unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+/// Curated zero-network BIST (Borsa Istanbul) ticker catalog.
+pub const BIST_CURATED_CATALOG: &[(&str, &str)] = &[
+    ("XU100", "BIST 100 Endeksi"),
+    ("THYAO", "Türk Hava Yolları"),
+    ("ASELS", "Aselsan"),
+    ("GARAN", "Garanti BBVA"),
+    ("AKBNK", "Akbank"),
+    ("YKBNK", "Yapı Kredi"),
+    ("ISCTR", "İş Bankası C"),
+    ("KCHOL", "Koç Holding"),
+    ("SAHOL", "Sabancı Holding"),
+    ("TUPRS", "Tüpraş"),
+    ("BIMAS", "BİM"),
+    ("SISE", "Şişecam"),
+    ("EREGL", "Ereğli Demir Çelik"),
+    ("FROTO", "Ford Otosan"),
+    ("TCELL", "Turkcell"),
+    ("TTKOM", "Türk Telekom"),
+    ("PETKM", "Petkim"),
+    ("PGSUS", "Pegasus"),
+    ("MGROS", "Migros"),
+    ("ENKAI", "Enka İnşaat"),
+    ("TOASO", "Tofaş"),
+    ("ARCLK", "Arçelik"),
+    ("SASA", "SASA Polyester"),
+    ("KOZAL", "Koza Altın"),
+];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StockSymbolEntry {
     pub symbol: String,
     pub name: String,
 }
 
-#[derive(Default)]
-struct StockSymbolCatalogState {
-    entries: Vec<StockSymbolEntry>,
-    fetch_started: bool,
-}
-
-static STOCK_SYMBOL_CATALOG: std::sync::OnceLock<Mutex<StockSymbolCatalogState>> =
-    std::sync::OnceLock::new();
-
-const DEFAULT_STOCK_SYMBOLS: &[(&str, &str)] = &[
-    ("AAPL", "Apple Inc."),
-    ("MSFT", "Microsoft Corp."),
-    ("NVDA", "NVIDIA Corp."),
-    ("AMZN", "Amazon.com Inc."),
-    ("GOOGL", "Alphabet Inc."),
-    ("META", "Meta Platforms Inc."),
-    ("TSLA", "Tesla Inc."),
-    ("AVGO", "Broadcom Inc."),
-    ("AMD", "Advanced Micro Devices"),
-    ("NFLX", "Netflix Inc."),
-    ("ORCL", "Oracle Corp."),
-    ("CRM", "Salesforce Inc."),
-    ("ADBE", "Adobe Inc."),
-    ("INTC", "Intel Corp."),
-    ("PYPL", "PayPal Holdings"),
-    ("SHOP", "Shopify Inc."),
-    ("UBER", "Uber Technologies"),
-    ("SPOT", "Spotify Technology"),
-    ("COIN", "Coinbase Global"),
-    ("PLTR", "Palantir Technologies"),
-    ("JPM", "JPMorgan Chase"),
-    ("V", "Visa Inc."),
-    ("MA", "Mastercard Inc."),
-    ("WMT", "Walmart Inc."),
-    ("COST", "Costco Wholesale"),
-    ("DIS", "Walt Disney Co."),
-    ("KO", "Coca-Cola Co."),
-    ("PEP", "PepsiCo Inc."),
-    ("NKE", "Nike Inc."),
-    ("SPY", "SPDR S&P 500 ETF"),
-    ("QQQ", "Invesco QQQ Trust"),
-    ("VOO", "Vanguard S&P 500 ETF"),
-];
-
-/// Returns the cached live stock ticker list (fetched from SEC EDGAR when the
-/// Stock Market settings drawer is opened), or the built-in major US tickers
-/// while loading or offline.
-#[must_use]
-pub fn stock_symbol_catalog_snapshot() -> Vec<StockSymbolEntry> {
-    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
-    {
-        let guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.entries.is_empty() {
-            return guard.entries.clone();
-        }
-    }
-    DEFAULT_STOCK_SYMBOLS
+fn bist_catalog_entries() -> Vec<StockSymbolEntry> {
+    BIST_CURATED_CATALOG
         .iter()
         .map(|(symbol, name)| StockSymbolEntry {
             symbol: (*symbol).to_owned(),
             name: (*name).to_owned(),
         })
         .collect()
+}
+
+/// Returns whether `symbol` is in the curated BIST catalog.
+#[must_use]
+pub fn is_bist_curated_symbol(symbol: &str) -> bool {
+    let trimmed = symbol.trim();
+    BIST_CURATED_CATALOG
+        .iter()
+        .any(|(code, _)| code.eq_ignore_ascii_case(trimmed))
+}
+
+/// Normalizes a user-entered ticker for `exchange`.
+/// When `BIST` is selected, a trailing `.IS` suffix is stripped so canonical
+/// symbols like `THYAO` are stored while Yahoo requests append `.IS`.
+#[must_use]
+pub fn normalize_stock_symbol_for_exchange(value: &str, exchange: &str) -> Option<String> {
+    let symbol = opentaskbar_core::settings::normalized_stock_symbol(value)?;
+    if exchange.trim().eq_ignore_ascii_case("BIST")
+        && let Some(stripped) = symbol.strip_suffix(".IS")
+    {
+        return (!stripped.is_empty()).then(|| stripped.to_owned());
+    }
+    Some(symbol)
+}
+
+/// Returns a replacement default ticker when switching to `new_exchange` and
+/// `current_symbol` does not belong to that exchange (`NASDAQ -> BIST` picks
+/// `THYAO`, `BIST -> NASDAQ` picks `AAPL`).
+#[must_use]
+pub fn default_symbol_for_exchange_switch(
+    current_symbol: &str,
+    new_exchange: &str,
+) -> Option<&'static str> {
+    let exchange = new_exchange.trim().to_ascii_uppercase();
+    let symbol = current_symbol.trim().to_ascii_uppercase();
+    if exchange == "BIST" {
+        let canonical = symbol.strip_suffix(".IS").unwrap_or(&symbol);
+        return (!is_bist_curated_symbol(canonical)).then_some("THYAO");
+    }
+    if is_us_stock_exchange(&exchange) {
+        let is_bist = symbol.strip_suffix(".IS").is_some() || is_bist_curated_symbol(&symbol);
+        return is_bist.then_some("AAPL");
+    }
+    None
+}
+
+/// Returns the symbol catalog for `exchange`:
+/// - `BIST`: instant zero-network 24-ticker curated catalog.
+/// - U.S. exchanges: live SEC EDGAR catalog snapshot.
+/// - Other exchanges: empty ready list (configured and custom tickers stay available).
+#[must_use]
+pub fn stock_symbol_catalog_for_exchange(
+    exchange: &str,
+) -> (SymbolCatalogStatus, Vec<StockSymbolEntry>) {
+    let normalized = exchange.trim().to_ascii_uppercase();
+    if normalized == "BIST" {
+        return (SymbolCatalogStatus::Ready, bist_catalog_entries());
+    }
+    if is_us_stock_exchange(&normalized) {
+        return stock_symbol_catalog_snapshot();
+    }
+    (SymbolCatalogStatus::Ready, Vec::new())
+}
+
+#[derive(Default)]
+struct StockSymbolCatalogState {
+    status: SymbolCatalogStatus,
+    entries: Vec<StockSymbolEntry>,
+}
+
+static STOCK_SYMBOL_CATALOG: std::sync::OnceLock<Mutex<StockSymbolCatalogState>> =
+    std::sync::OnceLock::new();
+
+const MAX_STOCK_CATALOG_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+fn stock_catalog_cache_path() -> std::path::PathBuf {
+    catalog_cache_path("stock-catalog.json")
+}
+
+/// Returns the live stock ticker catalog fetched from SEC EDGAR (zero hardcoded fallback).
+#[must_use]
+pub fn stock_symbol_catalog_snapshot() -> (SymbolCatalogStatus, Vec<StockSymbolEntry>) {
+    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
+    let guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (guard.status, guard.entries.clone())
 }
 
 /// Starts a one-shot background HTTPS fetch of the SEC US public company ticker
@@ -684,38 +896,77 @@ pub fn ensure_stock_symbol_catalog_loaded() {
         let mut guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.fetch_started || !guard.entries.is_empty() {
+        if matches!(
+            guard.status,
+            SymbolCatalogStatus::Loading | SymbolCatalogStatus::Ready
+        ) {
             return;
         }
-        guard.fetch_started = true;
+        // A catalog persisted by an earlier process is used before touching the network.
+        if let Some(entries) = load_fresh_catalog::<Vec<StockSymbolEntry>>(
+            &stock_catalog_cache_path(),
+            MAX_STOCK_CATALOG_CACHE_BYTES,
+        ) && !entries.is_empty()
+        {
+            guard.entries = entries;
+            guard.status = SymbolCatalogStatus::Ready;
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
     }
-    let _ = std::thread::Builder::new()
-        .name("otb-stock-catalog".to_owned())
-        .spawn(move || {
-            let Some((status, body, _)) = winhttp_json(
-                "GET",
+    spawn_stock_catalog_worker(lock);
+}
+
+/// Forces a retry of the SEC stock symbol catalog fetch.
+pub fn reload_stock_symbol_catalog() {
+    let lock = STOCK_SYMBOL_CATALOG.get_or_init(|| Mutex::new(StockSymbolCatalogState::default()));
+    {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.status == SymbolCatalogStatus::Loading {
+            return;
+        }
+        guard.status = SymbolCatalogStatus::Loading;
+    }
+    spawn_stock_catalog_worker(lock);
+}
+
+fn spawn_stock_catalog_worker(lock: &'static Mutex<StockSymbolCatalogState>) {
+    ensure_catalog_worker(
+        lock,
+        "otb-stock-catalog",
+        || {
+            winhttp_get_catalog(
                 SEC_TICKERS_HOST,
                 SEC_TICKERS_PATH,
                 &[("User-Agent", SEC_USER_AGENT)],
-                None,
-            ) else {
-                return;
-            };
-            if status != 200 {
-                return;
-            }
-            let Ok(value) = serde_json::from_str::<Value>(&body) else {
-                return;
-            };
-            let entries = parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES);
+            )
+            .filter(|(status, _)| *status == 200)
+            .and_then(|(_, body)| serde_json::from_str::<Value>(&body).ok())
+            .map(|value| parse_sec_company_tickers(&value, MAX_STOCK_CATALOG_ENTRIES))
+        },
+        |lock, entries| {
             if entries.is_empty() {
-                return;
+                return false;
             }
-            let mut guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.entries = entries;
-        });
+            {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.entries.clone_from(&entries);
+                guard.status = SymbolCatalogStatus::Ready;
+            }
+            store_catalog(&stock_catalog_cache_path(), &entries);
+            true
+        },
+    );
+}
+
+impl CatalogStatusState for StockSymbolCatalogState {
+    fn catalog_status_mut(&mut self) -> &mut SymbolCatalogStatus {
+        &mut self.status
+    }
 }
 
 fn parse_sec_company_tickers(value: &Value, limit: usize) -> Vec<StockSymbolEntry> {
@@ -765,6 +1016,7 @@ mod tests {
         StockMarketSnapshot {
             list: Vec::new(),
             symbol: "MSFT".to_owned(),
+            currency: Some("USD".to_owned()),
             smart_mid: 425.18,
             smart_mid_change_percent: Some(0.84),
             previous_close: Some(421.64),
@@ -900,6 +1152,7 @@ mod tests {
         let now = Instant::now();
         let cache = Arc::new(Mutex::new(StockMarketCache {
             symbol: "MSFT".to_owned(),
+            exchange: "NASDAQ".to_owned(),
             status: StockMarketStatus::RateLimited,
             retry_at: Some(now + Duration::from_mins(2)),
             credential_revision: 1,
@@ -910,13 +1163,14 @@ mod tests {
             &cache,
             StockMarketRefreshRequest {
                 symbol: "MSFT",
+                exchange: "NASDAQ",
                 credential_revision: 1,
                 refresh_minutes: 15,
                 period: StockMarketPeriod::Day,
                 force: true,
                 include_list: false,
             },
-            move |_, _| {
+            move |_, _, _| {
                 fetch_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(snapshot())
             },
@@ -988,5 +1242,134 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn yahoo_symbol_appends_exchange_suffix_unless_explicit() {
+        assert_eq!(yahoo_symbol_for_exchange("MSFT", "NASDAQ"), "MSFT");
+        assert_eq!(yahoo_symbol_for_exchange("thyao", "BIST"), "THYAO.IS");
+        assert_eq!(yahoo_symbol_for_exchange("THYAO.IS", "BIST"), "THYAO.IS");
+        assert_eq!(yahoo_symbol_for_exchange("7203", "TSE"), "7203.T");
+        assert_eq!(yahoo_symbol_for_exchange("SAP", "XETRA"), "SAP.DE");
+    }
+
+    #[test]
+    fn parse_yahoo_stock_chart_extracts_price_change_and_candles() {
+        let json: Value = serde_json::json!({
+            "chart": {
+                "result": [{
+                    "meta": {
+                        "regularMarketPrice": 310.0,
+                        "chartPreviousClose": 300.0,
+                        "regularMarketTime": 1_700_000_100_u64
+                    },
+                    "timestamp": [1_700_000_000_u64, 1_700_000_060_u64],
+                    "indicators": {
+                        "quote": [{
+                            "open": [300.0, 305.0],
+                            "high": [306.0, 311.0],
+                            "low": [299.0, 304.0],
+                            "close": [305.0, 310.0]
+                        }]
+                    }
+                }]
+            }
+        });
+        let snap = parse_yahoo_stock_chart_json(&json, "THYAO").expect("valid yahoo chart");
+        assert_eq!(snap.symbol, "THYAO");
+        assert_eq!(snap.smart_mid, 310.0);
+        assert_eq!(snap.previous_close, Some(300.0));
+        assert!((snap.smart_mid_change_percent.unwrap() - 3.333_333_3).abs() < 0.01);
+        assert_eq!(snap.candles.len(), 2);
+        assert_eq!(snap.candles[1].close, 310.0);
+        assert_eq!(snap.currency, None);
+    }
+
+    #[test]
+    fn parse_yahoo_stock_chart_extracts_uppercased_currency() {
+        let make_chart = |currency: &str| {
+            serde_json::json!({
+                "chart": {
+                    "result": [{
+                        "meta": {
+                            "currency": currency,
+                            "regularMarketPrice": 310.5,
+                            "chartPreviousClose": 300.0,
+                            "regularMarketTime": 1_700_000_100_u64
+                        }
+                    }]
+                }
+            })
+        };
+        let try_snap =
+            parse_yahoo_stock_chart_json(&make_chart("try"), "THYAO").expect("valid TRY chart");
+        assert_eq!(try_snap.currency.as_deref(), Some("TRY"));
+        let eur_snap =
+            parse_yahoo_stock_chart_json(&make_chart(" eur "), "SAP").expect("valid EUR chart");
+        assert_eq!(eur_snap.currency.as_deref(), Some("EUR"));
+        let usd_snap =
+            parse_yahoo_stock_chart_json(&make_chart("USD"), "AAPL").expect("valid USD chart");
+        assert_eq!(usd_snap.currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn bist_catalog_is_ready_without_network_and_contains_24_curated_tickers() {
+        let (status, entries) = stock_symbol_catalog_for_exchange("BIST");
+        assert_eq!(status, SymbolCatalogStatus::Ready);
+        assert_eq!(entries.len(), 24);
+        assert_eq!(entries[0].symbol, "XU100");
+        assert_eq!(entries[1].symbol, "THYAO");
+        assert!(entries.iter().any(|entry| entry.symbol == "ASELS"));
+        assert!(entries.iter().any(|entry| entry.symbol == "KOZAL"));
+        let (lower_status, lower_entries) = stock_symbol_catalog_for_exchange(" bist ");
+        assert_eq!(lower_status, SymbolCatalogStatus::Ready);
+        assert_eq!(lower_entries.len(), 24);
+    }
+
+    #[test]
+    fn bist_symbol_normalization_strips_is_suffix() {
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("thyao.is", "BIST").as_deref(),
+            Some("THYAO")
+        );
+        assert_eq!(
+            normalize_stock_symbol_for_exchange(" THYAO.IS ", "bist").as_deref(),
+            Some("THYAO")
+        );
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("xu100", "BIST").as_deref(),
+            Some("XU100")
+        );
+        assert_eq!(normalize_stock_symbol_for_exchange(".IS", "BIST"), None);
+        assert_eq!(
+            normalize_stock_symbol_for_exchange("brk.b", "NYSE").as_deref(),
+            Some("BRK.B")
+        );
+        assert_eq!(yahoo_symbol_for_exchange("XU100", "BIST"), "XU100.IS");
+    }
+
+    #[test]
+    fn exchange_switch_picks_default_ticker_when_current_does_not_match() {
+        assert_eq!(
+            default_symbol_for_exchange_switch("AAPL", "BIST"),
+            Some("THYAO")
+        );
+        assert_eq!(
+            default_symbol_for_exchange_switch("MSFT", "BIST"),
+            Some("THYAO")
+        );
+        assert_eq!(default_symbol_for_exchange_switch("THYAO", "BIST"), None);
+        assert_eq!(default_symbol_for_exchange_switch("XU100", "BIST"), None);
+        assert_eq!(default_symbol_for_exchange_switch("THYAO.IS", "BIST"), None);
+        assert_eq!(
+            default_symbol_for_exchange_switch("THYAO", "NASDAQ"),
+            Some("AAPL")
+        );
+        assert_eq!(
+            default_symbol_for_exchange_switch("XU100", "NYSE"),
+            Some("AAPL")
+        );
+        assert_eq!(default_symbol_for_exchange_switch("AAPL", "NYSE"), None);
+        assert_eq!(default_symbol_for_exchange_switch("NVDA", "NASDAQ"), None);
     }
 }

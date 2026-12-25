@@ -41,7 +41,9 @@ use opentaskbar_core::settings::{
 };
 use windows::Win32::Graphics::DirectComposition::IDCompositionRectangleClip;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::Graphics::Gdi::{
+    MONITOR_DEFAULTTONEAREST, MonitorFromPoint, ScreenToClient,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE,
@@ -64,7 +66,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::dcomp::{
     ChipChrome, DcompEngine, IslandButton, IslandChromeRender, IslandDetailRender,
     IslandOverlayButton, IslandOverlayContent, IslandOverlayRender, VisualNode, WidgetChipSpec,
-    WidgetInteraction,
+    WidgetInteraction, capsule_clip_inset_px,
 };
 use super::layout::{
     ISLAND_ANIM_MS, WheelDedup, WheelSource, cubic_ease_out, effective_animations_enabled,
@@ -95,17 +97,21 @@ thread_local! {
     static PRIVACY_BITS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
+mod accessible;
 mod atmosphere;
-mod builtin_atmosphere;
+pub(crate) mod card_kit;
+mod detail_model;
 mod geometry;
 mod input;
 mod model;
 mod render;
 mod strip;
+mod suspension;
 mod tooltip;
 
+pub(crate) use self::accessible::*;
 pub use self::atmosphere::*;
-pub use self::builtin_atmosphere::*;
+pub(crate) use self::detail_model::*;
 pub use self::geometry::*;
 pub use self::input::*;
 pub use self::model::*;

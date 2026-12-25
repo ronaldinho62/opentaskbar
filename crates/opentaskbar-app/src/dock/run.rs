@@ -1,10 +1,17 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless)]
+use crate::dock::layout::{
+    ShowDesktopKeyPhase, ShowDesktopShortcutAction, ShowDesktopShortcutEvent,
+    show_desktop_shortcut_decide, show_desktop_shortcut_target,
+};
 use crate::dock::*;
+pub use opentaskbar_widgets_ui::GenieWindowAction;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+};
 
 type HotkeySignature = (
     usize,
@@ -14,6 +21,9 @@ type HotkeySignature = (
 );
 
 thread_local! {
+    static UPDATE_DOCK_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_CHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UPDATE_RECOVERY_RETRIES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Cached hotkey bindings last applied on the primary dock HWND so unrelated
     /// settings edits never churn `UnregisterHotKey`/`RegisterHotKey`.
     static LAST_HOTKEY_SIGNATURE: std::cell::RefCell<Option<HotkeySignature>> =
@@ -25,12 +35,32 @@ thread_local! {
     /// True after `win_key_hook` consumes a `Win+1..9` chord so releasing `Win`
     /// never triggers a standalone Win-key dock reveal or Start menu popup.
     static WIN_COMBO_CONSUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `D` key-down owned by the `Win+D` Show Desktop interception. Auto-repeat
+    /// is swallowed until the matching key-up clears it, so one press toggles
+    /// exactly once.
+    static SHOW_DESKTOP_KEY_LATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// First `D` key-down of the current press: a failed dispatch is logged once
+    /// per press instead of on every auto-repeat.
+    static SHOW_DESKTOP_KEY_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Win press swallowed at keydown by the buffered-key pattern (see
     /// `layout::win_tap_decide`); cleared when its keyup is answered.
     static BUFFERED_WIN_KEY: std::cell::Cell<Option<BufferedWinKey>> =
         const { std::cell::Cell::new(None) };
+    /// Bitmask of `Win+0..9` presses this hook already dispatched. Their
+    /// auto-repeat is swallowed until the matching key-up, so one held chord
+    /// never launches an app many times or toggles a slot back and forth.
+    static WIN_SLOT_KEY_LATCH: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+    /// Bit 0/1: synthetic LWIN/RWIN DOWN successfully injected by this hook.
+    /// Record both sides independently; never overwrite an unreleased side.
+    static REPLAYED_WIN_DOWN: std::cell::Cell<u8> =
+        const { std::cell::Cell::new(0) };
     /// Debounce stamp for `WM_APP_WINKEY_REVEAL` (~120 ms) so Win-key spam doesn't stutter.
     static LAST_WIN_REVEAL_POST: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
+    /// Debounce stamp for the buffered Win-tap Start toggle. It must not be
+    /// shorter than the dock's `START_TOGGLE_DEBOUNCE`, otherwise the hook
+    /// swallows a tap that the dock then silently drops.
+    static LAST_WIN_TOGGLE_POST: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
     /// Monitor snapshotted on Win *keydown* (before Windows switches foreground
     /// to Start or the shell), forwarded via `wparam` of `WM_APP_WINKEY_REVEAL`.
@@ -43,6 +73,244 @@ pub(crate) fn collect_live_dock_hwnds(hwnds: &[usize]) -> Vec<usize> {
     hwnds.iter().copied().filter(|&h| h != 0).collect()
 }
 
+pub(crate) fn attention_relay_targets(
+    docks: &[usize],
+    source: usize,
+) -> impl Iterator<Item = usize> + '_ {
+    docks
+        .iter()
+        .copied()
+        .filter(move |&dock| dock != 0 && dock != source)
+}
+
+/// Windows delivers shell hook attention events to the main dock. Post them
+/// to the other docks so they can update their own window slots.
+pub(crate) fn post_attention_relay(source: usize, event: usize, target_hwnd: usize) {
+    DOCK_HWNDS.with_borrow(|docks| {
+        for dock in attention_relay_targets(docks, source) {
+            // SAFETY: this only queues a message to each dock window on the UI thread.
+            unsafe {
+                let _ = PostMessageW(
+                    dock as HWND,
+                    WM_APP_ATTENTION_RELAY,
+                    event,
+                    target_hwnd as LPARAM,
+                );
+            }
+        }
+    });
+}
+
+/// Upper bound for the teardown after a shutdown request. The updater gives
+/// the dock 12 s to exit after `WM_CLOSE`; a teardown blocked on a worker join
+/// must not keep the process (and the single-instance lock) alive past it.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
+
+pub(crate) use super::lifecycle::{RebuildReason, ShutdownReason};
+static LIFECYCLE: super::lifecycle::Lifecycle = super::lifecycle::Lifecycle::new();
+static SHUTDOWN_DEADLINE_ARMED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn shutdown_requested() -> bool {
+    LIFECYCLE.shutdown_requested()
+}
+
+pub(crate) fn request_rebuild(reason: RebuildReason) -> bool {
+    LIFECYCLE.request_rebuild(reason)
+}
+
+pub(crate) fn rebuild_pending() -> bool {
+    LIFECYCLE.rebuilding()
+}
+
+fn stop_shutdown_monitors() {
+    #[cfg(not(feature = "store"))]
+    crate::platform::live_tray::stop();
+    crate::platform::radio::stop_state_monitor();
+}
+
+/// The updater passes an inherited event to the installed executable. Signal
+/// it only after a dock exists and native taskbar replacement is verified.
+pub(crate) fn acknowledge_update_startup() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::SetEvent;
+
+    static EVENT: OnceLock<Option<usize>> = OnceLock::new();
+    static FINISHED: AtomicBool = AtomicBool::new(false);
+    if shutdown_requested() || rebuild_pending() || !UPDATE_DOCK_READY.get() {
+        return;
+    }
+    if crate::taskbar_consent::replacement_enabled()
+        && !opentaskbar_shell::taskbar::replacement_is_verified()
+    {
+        return;
+    }
+    if !UPDATE_RECOVERY_CHECKED.get() {
+        let checked = opentaskbar_platform::update::recover_update_transaction_after_startup();
+        let retries = UPDATE_RECOVERY_RETRIES.get().saturating_add(1);
+        UPDATE_RECOVERY_RETRIES.set(retries);
+        UPDATE_RECOVERY_CHECKED.set(checked || retries >= 90);
+    }
+    if FINISHED.load(Ordering::Acquire) {
+        return;
+    }
+    let event = EVENT.get_or_init(|| {
+        std::env::args_os().skip(1).find_map(|arg| {
+            arg.to_str()?
+                .strip_prefix("--update-ack=")?
+                .parse::<usize>()
+                .ok()
+                .filter(|&value| value != 0)
+        })
+    });
+    let Some(event) = *event else {
+        FINISHED.store(true, Ordering::Release);
+        return;
+    };
+    if FINISHED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: The updater explicitly inherits this event into the new process.
+    // A malformed handle fails without acknowledging the transaction.
+    unsafe {
+        let handle = event as windows_sys::Win32::Foundation::HANDLE;
+        let signalled = SetEvent(handle) != 0;
+        // This process owns the inherited handle whether or not the signal
+        // succeeded; leaving it open would leak it for the process lifetime.
+        // CloseHandle normally returns an error for an invalid handle, but a
+        // debugger can surface that failure as an exception for an invalid or
+        // pseudo handle, so a malformed --update-ack can still interrupt the
+        // process under a debugger.
+        let _ = CloseHandle(handle);
+        if !signalled {
+            opentaskbar_core::log::warn("Could not acknowledge update startup.");
+        }
+    }
+}
+
+/// Records why the dock is shutting down and arms a bounded exit deadline in
+/// case a teardown step blocks. Call before posting `WM_QUIT` on every real
+/// shutdown path. The forced exit is a shutdown backstop, not a crash report,
+/// so it keeps exit code 0 for the updater.
+pub(crate) fn prepare_shutdown(reason: ShutdownReason) {
+    use std::sync::atomic::Ordering;
+    let first_request = LIFECYCLE.request_shutdown(reason);
+    if SHUTDOWN_DEADLINE_ARMED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("opentaskbar-exit-deadline".into())
+        .spawn(|| {
+            std::thread::sleep(SHUTDOWN_DEADLINE);
+            // Never acquire the logger or another application lock on this path.
+            // `TerminateProcess` skips CRT/DLL detach, which can itself block
+            // on a loader lock held by the hung UI thread; `std::process::exit`
+            // would run that machinery first. Exit code 0 keeps the updater
+            // treating this as the intended shutdown.
+            // SAFETY: this is the final statement of the deadline backstop.
+            unsafe {
+                windows_sys::Win32::System::Threading::TerminateProcess(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    0,
+                );
+            }
+        });
+    if let Err(err) = spawned {
+        SHUTDOWN_DEADLINE_ARMED.store(false, Ordering::SeqCst);
+        opentaskbar_core::log::warn(format!(
+            "Could not start the shutdown deadline thread: {err}"
+        ));
+    }
+    if first_request {
+        opentaskbar_core::log::info(format!("Dock shutdown requested: {reason}."));
+        // Forensic breadcrumb, written once per shutdown and removed only after
+        // the native taskbar has been restored. If the process is terminated by
+        // the deadline (or crashes) before restoration, the next start reports
+        // the unfinished reason instead of leaving the user with a hidden
+        // taskbar and no diagnosis. One small file write, never per frame.
+        let _ = std::fs::write(
+            opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER),
+            reason.to_string(),
+        );
+    }
+}
+
+/// Publishes the outcome of a replacement start and returns the retries left.
+/// A changed outcome moves every dock beside the native taskbar or off it.
+pub(crate) fn taskbar_started(
+    start: opentaskbar_shell::taskbar::ReplacementStart,
+    retries: u8,
+) -> u8 {
+    let active = opentaskbar_shell::session::replacement_active();
+    let (phase, retries) = crate::taskbar_consent::after_start(start, active, retries);
+    if crate::taskbar_consent::set_phase(phase) {
+        opentaskbar_core::log::info(format!("Native taskbar: {phase:?} after {start:?}."));
+        notify_native_bar_changed();
+    }
+    retries
+}
+
+/// The native taskbar came back while the dock keeps running.
+pub(crate) fn taskbar_replacement_lost() {
+    if crate::taskbar_consent::set_phase(crate::taskbar_consent::TaskbarPhase::Kept) {
+        notify_native_bar_changed();
+    }
+}
+
+fn notify_native_bar_changed() {
+    let docks = ACTIVE_DOCK_HWNDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for hwnd in collect_live_dock_hwnds(&docks) {
+        // SAFETY: a pointer-free post to our own dock window; it fails safely
+        // when that window has closed.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, crate::dock::messages::WM_APP_NATIVE_BAR, 0, 0);
+        }
+    }
+}
+
+/// Marks a shutdown that has not yet restored the native taskbar.
+pub const SHUTDOWN_MARKER: &str = "shutdown-in-progress.txt";
+
+/// Hides every dock window before the native taskbar is restored.
+///
+/// Restore deliberately runs ahead of the remaining teardown (window
+/// destruction, GPU/DComp release, worker joins) so a hung teardown can never
+/// leave the user without a taskbar. The dock windows therefore outlive the
+/// restore by up to a second; if they stay visible, the topmost dock covers
+/// Explorer's freshly restored taskbar until it is destroyed. Hiding here is
+/// cheap and idempotent, and never depends on teardown completing.
+fn hide_dock_windows_for_shutdown() {
+    DOCK_HWNDS.with_borrow(|docks| {
+        for &dock in docks {
+            if dock == 0 {
+                continue;
+            }
+            // SAFETY: dock HWNDs are live top-level windows owned by this UI thread.
+            unsafe { crate::dock::autohide::apply_hwnd_hidden(dock as HWND, true) };
+        }
+    });
+}
+
+/// Restores the native taskbar and clears the forensic marker only when no
+/// recovery is pending. A failed or unverified restore keeps the marker so the
+/// next start can report the unfinished shutdown. Idempotent: every shutdown
+/// path may call it, and only the first call does the restore work.
+pub(crate) fn end_replacement_for_shutdown() {
+    // A prepared-but-unused watchdog image holds file handles; release them
+    // with the session that requested them.
+    opentaskbar_shell::watchdog::cancel_preparation();
+    hide_dock_windows_for_shutdown();
+    opentaskbar_shell::taskbar::end_replacement();
+    if !opentaskbar_shell::journal::has_pending() {
+        let _ = std::fs::remove_file(opentaskbar_core::paths::journal_path(SHUTDOWN_MARKER));
+    }
+}
+
 /// Monitor that owns the active Win tap: foreground window's monitor, falling
 /// back to the cursor's monitor when no foreground window exists.
 #[must_use]
@@ -53,11 +321,101 @@ pub(crate) fn foreground_monitor_or_cursor_fallback() -> usize {
         if !foreground.is_null() {
             return MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize;
         }
+        cursor_monitor_handle()
+    }
+}
+
+/// Monitor under the pointer, `0` when the cursor position cannot be read.
+#[must_use]
+fn cursor_monitor_handle() -> usize {
+    // SAFETY: read-only cursor and monitor queries.
+    unsafe {
         let mut pt = POINT { x: 0, y: 0 };
         if GetCursorPos(&mut pt) != 0 {
             return MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) as usize;
         }
         0
+    }
+}
+
+/// Monitor of the eligible foreground application window, `0` when the
+/// foreground is not an external application window. Reuses the Alt+Tab anchor
+/// policy so OpenTaskbar's own surfaces, the desktop and the shell taskbar
+/// never decide which display `Win+D` targets.
+#[must_use]
+fn active_window_monitor_handle() -> usize {
+    // SAFETY: read-only foreground and monitor queries.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if switcher_anchor_window(foreground) {
+            return MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize;
+        }
+        0
+    }
+}
+
+/// Shell/desktop classes whose windows span monitors (or belong to the shell),
+/// so they cannot identify the display the user is actually working on.
+const SWITCHER_IGNORED_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+];
+
+/// True when `hwnd` is a real external application window that can anchor the
+/// Alt+Tab overlay: not OpenTaskbar's own overlay/dock/island, not the desktop
+/// or the shell taskbar.
+fn switcher_anchor_window(hwnd: HWND) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: read-only identity query; invalid handles are reported as 0.
+    unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let mut buffer = [0u16; 128];
+    // SAFETY: `buffer` is valid for `buffer.len()` UTF-16 units.
+    let len = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    let len = usize::try_from(len).unwrap_or(0).min(buffer.len());
+    let class = String::from_utf16_lossy(&buffer[..len]);
+    !SWITCHER_IGNORED_CLASSES
+        .iter()
+        .any(|ignored| class.eq_ignore_ascii_case(ignored))
+}
+
+/// Monitor that hosts the Alt+Tab gesture plus the source of that choice:
+/// `foreground` for the active application window, `cursor` when no external
+/// application window is active, and `desktop` when even the cursor is
+/// unavailable. Skipping OpenTaskbar's own windows keeps a failed previous
+/// session (whose overlay may still be the active window) from pinning the
+/// switcher to the main Dock's display, and keeps the Windows primary monitor
+/// independent from the active one.
+#[must_use]
+pub(crate) fn switcher_monitor_or_cursor() -> (usize, &'static str) {
+    // SAFETY: read-only Win32 queries; every monitor lookup is side-effect free.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if switcher_anchor_window(foreground) {
+            return (
+                MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) as usize,
+                "foreground",
+            );
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            return (
+                MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) as usize,
+                "cursor",
+            );
+        }
+        (
+            MonitorFromWindow(GetDesktopWindow(), MONITOR_DEFAULTTONEAREST) as usize,
+            "desktop",
+        )
     }
 }
 
@@ -67,7 +425,10 @@ pub(crate) const WIN_TRAY_FOCUS: usize = usize::MAX;
 static TRAY_KEYBOARD_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_tray_keyboard_gate(settings: &DockSettings) {
-    TRAY_KEYBOARD_ENABLED.store(settings.show_tray_button, Ordering::Relaxed);
+    TRAY_KEYBOARD_ENABLED.store(
+        crate::runtime_mode::hooks_enabled() && settings.show_tray_button,
+        Ordering::Relaxed,
+    );
 }
 /// Posted by `win_key_hook` when Dynamic Island intercepts hardware volume keys.
 pub(crate) const WM_APP_VOLUME_KEY: u32 = WM_APP + 0x24;
@@ -85,6 +446,303 @@ pub(crate) const WM_APP_FULLSCREEN_RECHECK: u32 = WM_APP + 0x2A;
 pub(crate) const WM_APP_EXTERNAL_FOREGROUND: u32 = WM_APP + 0x2C;
 /// An external Command Palette / CLI invocation delivered a validated command via `WM_COPYDATA`.
 pub(crate) const WM_APP_EXTERNAL_COMMAND: u32 = WM_APP + 0x2D;
+/// Auxiliary surfaces (hover preview, window picker, groups widget) route
+/// window activate/toggle/close through the dock UI thread so Genie runs.
+pub(crate) const WM_APP_GENIE_WINDOW_ACTION: u32 = WM_APP + 0x31;
+/// Global `EVENT_SYSTEM_MINIMIZESTART` (`lparam = 0`) / `EVENT_SYSTEM_MINIMIZEEND`
+/// (`lparam = 1`) notification for external minimize/restore snapshot capture.
+pub(crate) const WM_APP_EXTERNAL_MINIMIZE: u32 = WM_APP + 0x32;
+/// An attention flash or redraw received by the dock that owns the shell hook.
+pub(crate) const WM_APP_ATTENTION_RELAY: u32 = WM_APP + 0x33;
+pub(crate) const WM_APP_WINDOW_MOVED: u32 = WM_APP + 0x35;
+pub(crate) const WM_APP_SHELL_RESTARTED: u32 = WM_APP + 0x36;
+/// The Show Desktop edge strip routes clicks back to its owning dock so the
+/// existing Genie engine can animate the operation on the UI thread.
+pub(crate) const WM_APP_SHOW_DESKTOP: u32 = WM_APP + 0x37;
+/// Posted by `win_key_hook` for an intercepted `Win+D` in a per-monitor mode
+/// (`wParam` = target monitor handle, `0` = the receiving dock's monitor). The
+/// operation is always monitor-local and limited to the current virtual desktop.
+pub(crate) const WM_APP_SHOW_DESKTOP_SHORTCUT: u32 = WM_APP + 0x3E;
+pub(crate) const WM_APP_SHELL_WINDOW_EVENT: u32 = WM_APP + 0x38;
+/// First message-loop turn after the dock painted: applies startup work that
+/// was kept out of the first frame (Dynamic Island windows).
+pub(crate) const WM_APP_STARTUP_DEFERRED: u32 = WM_APP + 0x3C;
+
+/// Only the main dock registers the shell hook. Relay window lifecycle events
+/// so secondary docks run the same creation follow-ups and reconciliation.
+pub(crate) fn relay_shell_window_event(owner: usize, event: usize, hwnd: usize) {
+    DOCK_HWNDS.with(|list| {
+        for &dock in list.borrow().iter().filter(|&&dock| dock != owner) {
+            // SAFETY: the message carries values only, with no borrowed pointers.
+            unsafe {
+                PostMessageW(
+                    dock as HWND,
+                    WM_APP_SHELL_WINDOW_EVENT,
+                    event,
+                    hwnd as isize,
+                )
+            };
+        }
+    });
+}
+/// Effective power mode or power plan changed via OS notification (`PowerModeWatcher`).
+pub(crate) const WM_APP_POWER_MODE_CHANGED: u32 = WM_APP + 0x3A;
+
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+
+static WINDOW_MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn clear_window_move_pending() {
+    WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+}
+
+unsafe extern "system" fn window_move_hook(
+    _hook: HANDLE,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.is_null() || id_object != 0 || id_child != 0 {
+        return;
+    }
+    // A fullscreen window can move between monitors without changing focus.
+    post_fullscreen_recheck();
+    // Coalesce rapid move/resize bursts so each dock gets one message per drain.
+    if WINDOW_MOVE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut delivered = false;
+    DOCK_HWNDS.with(|list| {
+        for &dock in list.borrow().iter() {
+            // SAFETY: the posted message contains no borrowed pointers.
+            if unsafe { PostMessageW(dock as HWND, WM_APP_WINDOW_MOVED, 0, 0) } != 0 {
+                delivered = true;
+            }
+        }
+    });
+    if !delivered {
+        // Never leave the latch stuck when no dock received the message.
+        WINDOW_MOVE_PENDING.store(false, Ordering::Release);
+    }
+}
+
+fn install_window_move_hook() -> HANDLE {
+    // SAFETY: the out-of-context callback only posts to this thread's docks.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZEEND,
+            std::ptr::null_mut(),
+            Some(window_move_hook),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    }
+}
+
+const MAX_PENDING_GENIE_ACTIONS: usize = 16;
+
+pub(super) enum QueuedGenieAction {
+    Native(GenieWindowAction),
+    Visual(super::genie::ActivationVisual),
+}
+
+static PENDING_GENIE_ACTIONS: Mutex<std::collections::VecDeque<(usize, QueuedGenieAction)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// Routes a window activate/toggle/close request to a live dock HWND so Genie
+/// handles the transition on the dock UI thread. Returns `false` if no dock
+/// window is currently registered (caller should fall back to `tracker`).
+pub(crate) fn post_genie_window_action(
+    target_dock_hwnd: Option<usize>,
+    action: GenieWindowAction,
+) -> bool {
+    let action_hwnd = match action {
+        GenieWindowAction::Activate { hwnd, .. }
+        | GenieWindowAction::ActivateOrToggle { hwnd, .. }
+        | GenieWindowAction::Close { hwnd, .. } => hwnd,
+    };
+    queue_genie_action(
+        target_dock_hwnd,
+        action_hwnd,
+        QueuedGenieAction::Native(action),
+    )
+}
+
+pub(super) fn queue_genie_action(
+    target_dock_hwnd: Option<usize>,
+    action_hwnd: usize,
+    action: QueuedGenieAction,
+) -> bool {
+    let dock_hwnd = target_dock_hwnd.filter(|&h| h != 0).or_else(|| {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let live = collect_live_dock_hwnds(&guard);
+        drop(guard);
+        if action_hwnd != 0 && live.len() > 1 {
+            // SAFETY: MonitorFromWindow safely returns the nearest monitor handle for any HWND.
+            let target_mon = unsafe {
+                windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                    action_hwnd as HWND,
+                    windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            if !target_mon.is_null()
+                && let Some(&matched) = live.iter().find(|&&h| {
+                    // SAFETY: MonitorFromWindow on a live dock HWND.
+                    unsafe {
+                        windows_sys::Win32::Graphics::Gdi::MonitorFromWindow(
+                            h as HWND,
+                            windows_sys::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                        ) == target_mon
+                    }
+                })
+            {
+                return Some(matched);
+            }
+        }
+        live.into_iter().next()
+    });
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    let mut queue = PENDING_GENIE_ACTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // PostMessage does not dispatch synchronously. Keep the lock until the
+    // command is visible, and never leave a failed post for a later click.
+    if queue.len() >= MAX_PENDING_GENIE_ACTIONS
+        || unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_GENIE_WINDOW_ACTION, 0, 0) } == 0
+    {
+        return false;
+    }
+    queue.push_back((dock_hwnd, action));
+    true
+}
+
+/// A different monitor may process its wake-up first.
+pub(super) fn take_genie_action(hwnd: usize) -> Option<QueuedGenieAction> {
+    let mut queue = PENDING_GENIE_ACTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = queue.iter().position(|(owner, _)| *owner == hwnd)?;
+    queue.remove(index).map(|(_, action)| action)
+}
+
+/// Redirects an all-monitor Show Desktop click from a secondary dock to the
+/// main dock. The main dock owns the process-wide toggle state, while the
+/// default mode remains local to the clicked monitor.
+pub(crate) fn post_show_desktop_to_main(target_monitor: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP, target_monitor, 0)
+}
+
+/// Redirects a `Win+D` handled by a light-strip dock to the main dock without
+/// losing the shortcut scope: the main dock must not fall back to the
+/// dock-button all-monitor / cross-desktop settings.
+pub(crate) fn post_show_desktop_shortcut_to_main(target_monitor: usize, exclude: usize) -> bool {
+    post_show_desktop_message_to_main(WM_APP_SHOW_DESKTOP_SHORTCUT, target_monitor, exclude)
+}
+
+fn post_show_desktop_message_to_main(message: u32, target_monitor: usize, exclude: usize) -> bool {
+    let dock_hwnd = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+            .into_iter()
+            .find(|hwnd| *hwnd != exclude)
+    };
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe { PostMessageW(dock_hwnd as HWND, message, target_monitor, 0) != 0 }
+}
+
+/// Live Dock hosted by the monitor that owns `hwnd` (0 when that display has no
+/// Dock). Used to keep Genie on the target window's own monitor instead of
+/// animating from an unrelated Dock.
+pub(crate) fn dock_on_monitor_of_window(hwnd: usize) -> usize {
+    if hwnd == 0 {
+        return 0;
+    }
+    // SAFETY: read-only monitor lookup for any HWND.
+    let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+    let docks = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    docks
+        .into_iter()
+        .find(|dock| {
+            // SAFETY: registered Dock HWNDs are live; the lookup is read-only.
+            unsafe { MonitorFromWindow(*dock as HWND, MONITOR_DEFAULTTONEAREST) == monitor }
+        })
+        .unwrap_or(0)
+}
+
+pub(crate) fn post_show_desktop_to_monitor(monitor: usize) -> bool {
+    if monitor == 0 {
+        return false;
+    }
+    let docks = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    let owner = docks.iter().copied().find(|hwnd| {
+        // SAFETY: the registry contains borrowed dock HWNDs.
+        unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize == monitor }
+    });
+    let dock_hwnd = owner.or_else(|| docks.first().copied());
+    let target_monitor = if owner.is_some() { 0 } else { monitor };
+    let Some(dock_hwnd) = dock_hwnd else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe { PostMessageW(dock_hwnd as HWND, WM_APP_SHOW_DESKTOP, target_monitor, 0) != 0 }
+}
+
+/// `Win+D` variant of the Show Desktop routing used by the low-level hook: the
+/// target monitor comes from the hook (cursor or active window). Unlike
+/// [`post_show_desktop_to_monitor`] it runs on the hook thread, so it must never
+/// block: a busy dock registry fails the post and the caller lets the key pass
+/// through to Windows instead of swallowing it.
+pub(crate) fn post_show_desktop_shortcut(target_monitor: usize) -> bool {
+    let Ok(active) = ACTIVE_DOCK_HWNDS.try_lock() else {
+        return false;
+    };
+    let docks = collect_live_dock_hwnds(&active);
+    drop(active);
+    let owner = docks.iter().copied().find(|hwnd| {
+        // SAFETY: the registry contains borrowed dock HWNDs.
+        target_monitor != 0
+            && unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize }
+                == target_monitor
+    });
+    let Some(dock_hwnd) = owner.or_else(|| docks.first().copied()) else {
+        return false;
+    };
+    // SAFETY: the message carries no pointers or owned data.
+    unsafe {
+        PostMessageW(
+            dock_hwnd as HWND,
+            WM_APP_SHOW_DESKTOP_SHORTCUT,
+            target_monitor,
+            0,
+        ) != 0
+    }
+}
 
 const MAX_PENDING_EXTERNAL_COMMANDS: usize = 16;
 
@@ -135,10 +793,6 @@ const ESCAPE_LONG_HOLD_MS: u128 = 100;
 pub(crate) const ESCAPE_BURST_GUARD_MS: u64 = 300;
 
 thread_local! {
-    /// `WH_KEYBOARD_LL` Escape hook state on the dock UI thread: the hook
-    /// forwarding Escape (`WM_APP_DOCK_ESCAPE`) while a dock item drag is active.
-    pub(crate) static ESCAPE_HOOK: std::cell::Cell<HHOOK> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
     /// Dock windows that currently have an active or armed item drag.
     static DRAG_ACTIVE_DOCKS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -179,10 +833,139 @@ mod escape_hook_tests {
 /// the Dynamic Island Volume HUD instead of Windows's default volume OSD.
 pub(crate) static REPLACE_VOLUME_OSD: AtomicBool = AtomicBool::new(false);
 
+/// `Win+D` ownership mirrored from settings for the hook thread: `0` keeps the
+/// native global Show Desktop, `1` targets the monitor under the cursor and `2`
+/// targets the active window's monitor. The hook thread has no `DockState`, so
+/// it reads this instead of the settings snapshot.
+static SHOW_DESKTOP_INTERCEPT: AtomicU32 = AtomicU32::new(0);
+const SHOW_DESKTOP_INTERCEPT_OFF: u32 = 0;
+const SHOW_DESKTOP_INTERCEPT_CURSOR: u32 = 1;
+const SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW: u32 = 2;
+
+/// Publishes the configured `Win+D` mode to the hook thread. Called whenever a
+/// settings snapshot is applied, before the hook is installed or removed.
+pub(crate) fn sync_show_desktop_shortcut(settings: &DockSettings) {
+    SHOW_DESKTOP_INTERCEPT.store(
+        match settings.show_desktop_mode {
+            ShowDesktopMode::MonitorUnderCursor => SHOW_DESKTOP_INTERCEPT_CURSOR,
+            ShowDesktopMode::ActiveWindowMonitor => SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW,
+            ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => {
+                SHOW_DESKTOP_INTERCEPT_OFF
+            }
+        },
+        Ordering::Relaxed,
+    );
+}
+
+fn show_desktop_intercept_mode() -> ShowDesktopMode {
+    match SHOW_DESKTOP_INTERCEPT.load(Ordering::Relaxed) {
+        SHOW_DESKTOP_INTERCEPT_CURSOR => ShowDesktopMode::MonitorUnderCursor,
+        SHOW_DESKTOP_INTERCEPT_ACTIVE_WINDOW => ShowDesktopMode::ActiveWindowMonitor,
+        _ => ShowDesktopMode::WindowsDefault,
+    }
+}
+
 /// Process-wide mirror of the thread-local `DOCK_HWNDS` list, updated wherever
 /// `DOCK_HWNDS` is populated and cleared so `notify_start_menu_state_changed`
 /// can safely post wake messages from any caller (including WinEvent callbacks).
 static ACTIVE_DOCK_HWNDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Snapshot of the live Dock HWNDs for diagnostics; never blocks the UI thread.
+pub(crate) fn active_dock_hwnds() -> Vec<usize> {
+    ACTIVE_DOCK_HWNDS
+        .try_lock()
+        .map(|docks| docks.clone())
+        .unwrap_or_default()
+}
+
+/// Queue a diagnostic drain without waiting on the hook thread.
+pub(crate) fn post_input_trace() -> bool {
+    if let Ok(docks) = ACTIVE_DOCK_HWNDS.try_lock()
+        && let Some(&hwnd) = docks.first()
+    {
+        // SAFETY: this only posts to a registered Dock HWND.
+        return unsafe {
+            PostMessageW(hwnd as HWND, super::input_trace::WM_INPUT_TRACE_HOOK, 0, 0) != 0
+        };
+    }
+    false
+}
+
+pub(crate) fn dock_at_screen_point(point: POINT, source: usize) -> Option<usize> {
+    super::widget_transfer::target_at(point)
+        .filter(|target| {
+            target.surface == super::widget_transfer::WidgetTransferSurface::Dock
+                && target.hwnd != source
+        })
+        .map(|target| target.hwnd)
+}
+
+pub(crate) fn notify_external_foreground() {
+    if let Ok(docks) = ACTIVE_DOCK_HWNDS.try_lock() {
+        if alt_tab_3d::trace::relevant() {
+            let mut fields = alt_tab_3d::trace::foreground_fields();
+            fields.push((
+                "docks",
+                alt_tab_3d::trace::dock_topology_from(docks.as_slice()),
+            ));
+            fields.push(("pending", alt_tab_3d::pending_activation().to_string()));
+            alt_tab_3d::trace::event(
+                alt_tab_3d::trace::correlation(),
+                "foreground-event",
+                &fields,
+            );
+        }
+        for &hwnd in docks.iter() {
+            // SAFETY: pointer-free notification only. The regular poll also
+            // refreshes history if a dock is rebuilding or its queue is full.
+            unsafe { PostMessageW(hwnd as HWND, WM_APP_EXTERNAL_FOREGROUND, 0, 0) };
+        }
+    }
+}
+
+pub(crate) fn notify_window_moved() {
+    let hwnds = {
+        let active = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&active)
+    };
+    for hwnd in hwnds {
+        // SAFETY: This notification contains no pointers and may be posted to a closing dock.
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_WINDOW_MOVED, 0, 0) };
+    }
+}
+
+pub(crate) fn notify_shell_restarted() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: posting a pointer-free message to a published dock HWND.
+        unsafe { PostMessageW(hwnd as HWND, WM_APP_SHELL_RESTARTED, 0, 0) };
+    }
+}
+
+/// Posts `WM_APP_DISMISS_POPUPS` to every live dock window so any open flyout
+/// or context menu closes immediately (for example, when 3D Alt+Tab opens).
+pub(crate) fn dismiss_active_popups() {
+    let hwnds = {
+        let guard = ACTIVE_DOCK_HWNDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        collect_live_dock_hwnds(&guard)
+    };
+    for hwnd in hwnds {
+        // SAFETY: HWNDs were published by live dock windows on their UI thread;
+        // `PostMessageW` is thread-safe and safely fails if a window already closed.
+        unsafe {
+            let _ = PostMessageW(hwnd as HWND, WM_APP_DISMISS_POPUPS, 0, 0);
+        }
+    }
+}
 
 /// Wakes every active dock window to repaint widget chips immediately after a
 /// background telemetry worker (such as wireless battery probing) publishes
@@ -253,13 +1036,18 @@ pub(crate) fn sync_replace_volume_osd(settings: &DockSettings) {
 
 /// Pure gate for the global `WH_KEYBOARD_LL` hook ([`win_key_hook`]): it is
 /// installed only while at least one of its consumers is enabled.
+// One explicit flag per consumer keeps the gate readable and each feature's
+// contribution testable; a bitmask or struct would obscure four independent
+// settings checks.
+#[allow(clippy::fn_params_excessive_bools)]
 #[must_use]
 pub(crate) const fn keyboard_hook_required(
     win_key_reveal: bool,
     replace_volume_osd: bool,
     win_slot_shortcuts: bool,
+    show_desktop_shortcut: bool,
 ) -> bool {
-    win_key_reveal || replace_volume_osd || win_slot_shortcuts
+    win_key_reveal || replace_volume_osd || win_slot_shortcuts || show_desktop_shortcut
 }
 
 /// Returns the 0-based dock slot index when a `Win+1..9` / `Win+0` (or
@@ -284,15 +1072,17 @@ pub(crate) const fn win_slot_shortcut_index(
 }
 
 /// Whether `settings` needs [`win_key_hook`]: Win-key dock reveal, the Dynamic
-/// Island volume OSD, or the `Win+1..9` dock slot shortcuts. The slot shortcuts
-/// stand in for the Windows taskbar's own, so they are active only while the
-/// dock replaces it; alongside the native taskbar Windows keeps handling them.
+/// Island volume OSD, the `Win+1..9` dock slot shortcuts, or the per-monitor
+/// Show Desktop `Win+D` modes. The slot shortcuts stand in for the Windows
+/// taskbar's own, so they are active only while the dock replaces it; alongside
+/// the native taskbar Windows keeps handling them.
 #[must_use]
 pub(crate) fn keyboard_hook_required_for(settings: &DockSettings) -> bool {
     keyboard_hook_required(
         win_key_reveal_enabled(settings.reveal_dock_on_win_key, settings.auto_hide),
         replace_volume_osd_enabled(settings),
         crate::taskbar_consent::replacement_enabled(),
+        settings.show_desktop_mode.intercepts_win_d(),
     )
 }
 
@@ -320,6 +1110,8 @@ pub(crate) fn sync_escape_hook_for_drag(hwnd: usize, drag_active: bool) {
 /// Forgets every tracked drag and removes the Escape hook (dock teardown).
 pub(crate) fn clear_escape_hook_drags() {
     DRAG_ACTIVE_DOCKS.with(|docks| docks.borrow_mut().clear());
+    // A rebuilt dock gets a fresh hook thread: never trust the old sync cache.
+    ESCAPE_HOOK_SYNCED.with(|state| state.set(None));
     sync_escape_hook(false);
 }
 
@@ -343,6 +1135,18 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
     } else {
         registry::canonical_widget_id(trimmed)
     };
+    // Zero-spawn shortcut: when Settings is already open, forward the widget deep link
+    // directly over WM_COPYDATA instead of spawning a short-lived child process.
+    if let Some(hwnd) = settings_ui::find_settings_window() {
+        if let Some(link) = settings_ui::DeepLink::for_widget(target) {
+            if settings_ui::forward_settings_deep_link(hwnd, &link) {
+                return;
+            }
+        } else {
+            settings_ui::window_chrome::focus_settings_hwnd(hwnd);
+            return;
+        }
+    }
     let Ok(exe) = std::env::current_exe() else {
         opentaskbar_core::log::error("Cannot open widget settings: current_exe failed.");
         return;
@@ -352,6 +1156,7 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
         .spawn()
     {
         Ok(child) => {
+            settings_ui::window_chrome::allow_foreground(child.id());
             if let Ok(mut children) = settings_ui::SETTINGS_CHILDREN.lock() {
                 children.retain_mut(|existing| matches!(existing.try_wait(), Ok(None)));
                 children.push(child);
@@ -361,6 +1166,49 @@ pub(crate) fn spawn_settings_for_widget(widget_id: &str) {
             opentaskbar_core::log::error(format!("Cannot open widget settings: {error}"));
         }
     }
+}
+
+/// Spawns the app-group editor process (`--app-group-editor ...`).
+///
+/// Mirrors [`spawn_settings_for_widget`]: the editor is a separate short-lived
+/// process that reads settings, applies the draft and broadcasts the dock
+/// reload message before exiting. Failures are logged like the settings
+/// spawner because the user can retry from the same menu.
+pub(crate) fn spawn_app_group_editor(args: &opentaskbar_core::settings::AppGroupEditorArgs) {
+    let Ok(exe) = std::env::current_exe() else {
+        opentaskbar_core::log::error("Cannot open app group editor: current_exe failed.");
+        return;
+    };
+    match std::process::Command::new(exe)
+        .arg(opentaskbar_core::settings::APP_GROUP_EDITOR_ARG)
+        .args(args.to_args())
+        .spawn()
+    {
+        Ok(child) => {
+            // The dock owns the foreground after the menu click; hand that
+            // right to the editor so its window opens focused.
+            // SAFETY: plain Win32 call with a process id; no pointers.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+            }
+        }
+        Err(error) => {
+            opentaskbar_core::log::error(format!("Cannot open app group editor: {error}"));
+        }
+    }
+}
+
+/// Vertical room the dock occupies at the bottom of a work area, in physical
+/// px: the distance from the dock window's top edge down to the work-area
+/// bottom plus a small gap. `None` on every edge except the bottom one.
+#[must_use]
+pub(crate) fn group_editor_dock_reserve(
+    dock_on_bottom: bool,
+    dock_top_px: i32,
+    work_area_bottom_px: i32,
+    gap_px: i32,
+) -> Option<i32> {
+    dock_on_bottom.then(|| (work_area_bottom_px - dock_top_px + gap_px).max(0))
 }
 
 pub(crate) fn hotkey_signature(hwnd: usize, settings: &DockSettings) -> HotkeySignature {
@@ -422,6 +1270,9 @@ pub fn register_global_hotkeys_if_changed(hwnd: HWND, settings: &DockSettings) {
 /// quick screenshot and clipboard hotkeys for the primary dock window. Bindings that
 /// fail (another app owns the combination) log a warning at most once per binding.
 pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
+    if !crate::runtime_mode::hooks_enabled() {
+        return;
+    }
     let previous = HOTKEY_OWNER.replace(hwnd as usize);
     if previous != 0 && previous != hwnd as usize {
         unregister_global_hotkeys(previous as HWND);
@@ -431,7 +1282,9 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
         return;
     }
     let sig = hotkey_signature(hwnd as usize, settings);
-    LAST_HOTKEY_SIGNATURE.with(|slot| *slot.borrow_mut() = Some(sig));
+    // A failed registration must not be cached as done, or the binding is
+    // never retried after the conflicting application releases it.
+    let mut registration_failed = false;
     unsafe {
         let launcher = settings.launcher_binding();
         let dock = settings.dock_binding();
@@ -450,6 +1303,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_LAUNCHER_ID);
             }
@@ -470,6 +1324,7 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(HOTKEY_DOCK_ID);
             }
@@ -495,24 +1350,19 @@ pub fn register_global_hotkeys(hwnd: HWND, settings: &DockSettings) {
                     &binding.display,
                     windows_sys::Win32::Foundation::GetLastError(),
                 );
+                registration_failed = true;
             } else {
                 clear_hotkey_failure_warning(id);
                 taken.push(binding);
             }
         }
     }
+    LAST_HOTKEY_SIGNATURE.with(|slot| {
+        *slot.borrow_mut() = (!registration_failed).then_some(sig);
+    });
 }
 
 /// Localized string with an English fallback while a catalog lacks the key.
-pub fn localized_or(key: &str, fallback: &str) -> String {
-    let text = loc::t(key);
-    if text == key || text.trim().is_empty() {
-        fallback.to_owned()
-    } else {
-        text
-    }
-}
-
 /// Caption of an alerting window (bounded; empty when it has none).
 pub fn window_title_text(hwnd: isize) -> String {
     let mut buffer = [0u16; 256];
@@ -544,7 +1394,37 @@ pub fn sync_island_alert_forwarding(settings: &DockSettings) {
     }
 }
 
-/// Installs or removes the global `WH_KEYBOARD_LL` hook on the dock UI thread.
+/// Win32 thread ID of the dock UI thread, used by `escape_cancel_hook` (which
+/// runs on `DockHookThread`) to detect whether the foreground window belongs to
+/// the dock UI thread.
+static DOCK_UI_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+/// Win32 thread ID of the dedicated `DockHookThread` (`0` when stopped).
+static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+const WM_HOOK_SYNC_KEYBOARD: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 1;
+const WM_HOOK_SYNC_ESCAPE: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 2;
+const WM_HOOK_RESET_INPUT: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_USER + 3;
+
+/// Drops the hook thread's per-key state after a secure-desktop transition.
+/// Key-ups are lost across lock/unlock, so a buffered Win press or an owned
+/// synthetic Win down must not survive into the next session. A normal
+/// settings sync deliberately keeps this state (see [`reset_win_key_hook_state`]).
+pub fn reset_input_state_after_session() {
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_RESET_INPUT,
+                0,
+                0,
+            );
+        }
+    }
+}
+
+/// Installs or removes the global `WH_KEYBOARD_LL` hook on the dedicated
+/// [`DockHookThread`].
 /// The hook serves three consumers: the Win-key dock reveal (gated per event by
 /// `WIN_KEY_REVEAL_GATE`, so keystrokes are ignored while the setting is off),
 /// the `Win+1..9` dock slot shortcuts, and the hardware volume keys routed to
@@ -552,64 +1432,50 @@ pub fn sync_island_alert_forwarding(settings: &DockSettings) {
 /// so the hook is installed only while at least one of these features is
 /// enabled, and removed as soon as none is.
 pub fn sync_keyboard_hook(enabled: bool) {
-    KEYBOARD_HOOK.with(|slot| {
-        let current = slot.get();
-        if enabled {
-            if current.is_null() {
-                WIN_KEY_ALONE.with(|flag| flag.set(false));
-                BUFFERED_WIN_KEY.with(|slot| slot.set(None));
-                let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-                let hook =
-                    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_hook), hinstance, 0) };
-                slot.set(hook);
-            }
-        } else {
-            WIN_KEY_ALONE.with(|flag| flag.set(false));
-            // A buffered press whose keyup will now pass unanswered must not
-            // leak into the next press after the hook is reinstalled.
-            BUFFERED_WIN_KEY.with(|slot| slot.set(None));
-            if !current.is_null() {
-                unsafe {
-                    let _ = UnhookWindowsHookEx(current);
-                }
-                slot.set(std::ptr::null_mut());
-            }
+    let enabled = enabled && crate::runtime_mode::hooks_enabled();
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        // SAFETY: `tid` is the live `DockHookThread` message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_HOOK_SYNC_KEYBOARD,
+                usize::from(enabled),
+                0,
+            );
         }
-    });
+    }
 }
 
-/// Installs or removes the dedicated `WH_KEYBOARD_LL` hook that routes Escape to
-/// the dock windows (`WM_APP_DOCK_ESCAPE`) while a dock item drag is active (see
-/// [`sync_escape_hook_for_drag`]). A dock slot drag keeps `WM_MOUSEACTIVATE` at
-/// `MA_NOACTIVATE`, so the dock never owns `WM_KEYDOWN` while dragging and
-/// cannot rely on [`win_key_hook`] (installed only for its optional features).
-/// Failure is non-fatal and logged: every other Escape path keeps working.
+/// Installs or removes the dedicated `WH_KEYBOARD_LL` hook on [`DockHookThread`]
+/// that routes Escape to the dock windows (`WM_APP_DOCK_ESCAPE`) while a dock
+/// item drag is active (see [`sync_escape_hook_for_drag`]). A dock slot drag
+/// keeps `WM_MOUSEACTIVATE` at `MA_NOACTIVATE`, so the dock never owns
+/// `WM_KEYDOWN` while dragging and cannot rely on [`win_key_hook`] (installed
+/// only for its optional features). Failure is non-fatal and logged: every
+/// other Escape path keeps working.
 pub fn sync_escape_hook(enabled: bool) {
-    ESCAPE_HOOK.with(|slot| {
-        let current = slot.get();
-        if enabled {
-            if current.is_null() {
-                LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
-                let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
-                let hook = unsafe {
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(escape_cancel_hook), hinstance, 0)
-                };
-                if hook.is_null() {
-                    // SAFETY: reading the last-error code set by the failed hook call.
-                    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-                    opentaskbar_core::log::warn(format!(
-                        "Escape keyboard hook install failed (0x{error:08X}); Esc cannot cancel a dock drag."
-                    ));
-                }
-                slot.set(hook);
-            }
-        } else if !current.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(current);
-            }
-            slot.set(std::ptr::null_mut());
-        }
-    });
+    let tid = HOOK_THREAD_ID.load(Ordering::Acquire);
+    if tid == 0 {
+        return;
+    }
+    // Called after every dock message; only a real state change may reach the
+    // hook thread, otherwise the repeat guard there is reset continuously.
+    if ESCAPE_HOOK_SYNCED.with(std::cell::Cell::get) == Some(enabled) {
+        return;
+    }
+    // SAFETY: `tid` is the live `DockHookThread` message queue.
+    let posted = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+            tid,
+            WM_HOOK_SYNC_ESCAPE,
+            usize::from(enabled),
+            0,
+        )
+    } != 0;
+    if posted {
+        ESCAPE_HOOK_SYNCED.with(|state| state.set(Some(enabled)));
+    }
 }
 
 thread_local! {
@@ -621,6 +1487,9 @@ thread_local! {
     /// release-swallow latch may re-arm itself.
     pub(crate) static LAST_ESCAPE_CANCEL_AT: std::cell::Cell<Option<Instant>> =
         const { std::cell::Cell::new(None) };
+    /// Last Escape-hook state successfully posted to [`DockHookThread`], so
+    /// per-message syncing does not flood its queue or reset its repeat guard.
+    static ESCAPE_HOOK_SYNCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// True when a real Escape key-down continues one long-held repeat burst: its
@@ -634,6 +1503,51 @@ fn escape_repeat_suppressed(previous: Option<(u32, Instant)>, time: u32, now: In
     time.wrapping_sub(last_time) <= ESCAPE_REPEAT_GAP_MS && queue_delay <= ESCAPE_LONG_HOLD_MS
 }
 
+/// A low-level hook callback must return well inside Windows'
+/// `LowLevelHooksTimeout`; a slower one delays every keystroke in the session.
+const HOOK_CALLBACK_WARN: Duration = Duration::from_millis(200);
+
+static HOOK_SLOW_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// One-shot diagnostic for hook callbacks. Returns a message only for the first
+/// callback above the threshold, and does no formatting on the fast path; the
+/// caller logs it, so a slow callback pays for one warning, never a flood.
+fn slow_hook_warning(hook: &str, elapsed: Duration, warned: &AtomicBool) -> Option<String> {
+    if elapsed < HOOK_CALLBACK_WARN || warned.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    Some(format!(
+        "{hook} hook callback took {} ms; a blocked low-level hook delays system-wide input.",
+        elapsed.as_millis()
+    ))
+}
+
+/// Drop guard timing one hook callback. Drop runs on every return path, so the
+/// callbacks need no per-return bookkeeping and add only a clock read.
+struct HookCallbackTimer {
+    hook: &'static str,
+    started: Instant,
+}
+
+impl HookCallbackTimer {
+    fn new(hook: &'static str) -> Self {
+        Self {
+            hook,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for HookCallbackTimer {
+    fn drop(&mut self) {
+        if let Some(message) =
+            slow_hook_warning(self.hook, self.started.elapsed(), &HOOK_SLOW_WARNED)
+        {
+            opentaskbar_core::log::warn(message);
+        }
+    }
+}
+
 /// Routes a real Escape key-down to every dock window. Never swallows the key:
 /// the focused application and the dock's own `WM_KEYDOWN` path still see it.
 /// `win_key_hook` may be installed on the same thread; whichever hook is later in
@@ -643,6 +1557,8 @@ pub unsafe extern "system" fn escape_cancel_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Escape);
+    let _slow = HookCallbackTimer::new("escape");
     let msg = wparam as u32;
     if code < 0
         || lparam == 0
@@ -651,6 +1567,7 @@ pub unsafe extern "system" fn escape_cancel_hook(
         return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
     }
     let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
+    latency.note_event_time(info.time);
     if matches!(msg, WM_KEYUP | WM_SYSKEYUP) {
         // A completed press ends the burst; the next Escape is a fresh tap even if
         // a dock rebuild left a stale `Instant` behind.
@@ -685,29 +1602,26 @@ pub unsafe extern "system" fn escape_cancel_hook(
     let mut pid = 0u32;
     let foreground = unsafe { GetForegroundWindow() };
     let foreground_thread = unsafe { GetWindowThreadProcessId(foreground, &mut pid) };
-    let current_thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
-    // The hook runs on the dock UI thread, so a foreground window created on this
-    // very thread is one of our dock/island/settings windows handling Escape itself.
+    let dock_ui_thread = DOCK_UI_THREAD_ID.load(Ordering::Relaxed);
+    // A foreground window created on the dock UI thread is one of our
+    // dock/island/settings windows handling Escape itself.
     let own_window = !foreground.is_null()
+        && dock_ui_thread != 0
         && keyboard_escape_owns_foreground(
             foreground_thread,
-            current_thread,
+            dock_ui_thread,
             pid,
             std::process::id(),
         );
-    if own_window && window_picker::any_active() {
-        // The focused window picker is outside the dock's `WM_KEYDOWN` path.
-        window_picker::request_close_all();
-    }
-    if !own_window {
-        DOCK_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
-                // SAFETY: `hwnd` is a live dock window created on this UI thread.
+    if !own_window && let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+        for hwnd in list.iter() {
+            if *hwnd != 0 {
+                // SAFETY: `hwnd` is a live dock window; `PostMessageW` is thread-safe.
                 unsafe {
                     let _ = PostMessageW(*hwnd as HWND, WM_APP_DOCK_ESCAPE, 0, 0);
                 }
             }
-        });
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -724,62 +1638,181 @@ pub struct KbdLlHookStruct {
 /// Whether any live dock window sits on `target_monitor` (`0` matches every
 /// dock, mirroring the snapshotted-monitor fallback in the wndproc handlers).
 fn dock_owns_monitor(target_monitor: usize) -> bool {
-    DOCK_HWNDS.with(|list| {
-        list.borrow().iter().any(|hwnd| {
-            target_monitor == 0
+    let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() else {
+        return false;
+    };
+    list.iter().any(|hwnd| {
+        *hwnd != 0
+            && (target_monitor == 0
                 || unsafe { MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST) as usize }
-                    == target_monitor
-        })
+                    == target_monitor)
     })
 }
 
-/// Replays one synthetic Win keydown for a buffered press that turned into a
-/// chord, so the system (Explorer, the focused app) observes the same
-/// `Win+key` combination the hardware produced. The replay re-enters this
-/// hook with `LLKHF_INJECTED` set and passes the [`layout::win_tap_decide`]
-/// table untouched, so it cannot loop.
-fn inject_win_key_down(vk_code: u16) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, SendInput,
+/// Builds one synthetic Win key event. The Win keys are extended keys and
+/// carry their scan code: without both flags the shell's keyboard handling can
+/// drop the injected event and leave the modifier state unbalanced.
+fn win_input(vk_code: u16, up: bool) -> INPUT {
+    // SAFETY: maps a virtual-key value without accessing caller memory.
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk_code), MAPVK_VK_TO_VSC) } as u16;
+    let extended = if matches!(vk_code, VK_LWIN | VK_RWIN) {
+        KEYEVENTF_EXTENDEDKEY
+    } else {
+        0
     };
-    let inputs = [INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk_code,
-                wScan: 0,
-                dwFlags: 0,
+                wScan: scan,
+                dwFlags: extended | if up { KEYEVENTF_KEYUP } else { 0 },
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
-    }];
+    }
+}
+
+fn send_win_inputs(inputs: &[INPUT]) -> usize {
     // SAFETY: `inputs` is a valid contiguous array of `INPUT` structs.
-    let sent = unsafe {
+    unsafe {
         SendInput(
             inputs.len() as u32,
             inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    if sent != 1 {
+            size_of::<INPUT>() as i32,
+        ) as usize
+    }
+}
+
+fn replayed_win_bit(vk_code: u16) -> u8 {
+    match vk_code {
+        VK_LWIN => 1,
+        VK_RWIN => 2,
+        _ => 0,
+    }
+}
+
+fn inject_win_key_down(vk_code: u16) {
+    let bit = replayed_win_bit(vk_code);
+    if bit == 0 {
+        return;
+    }
+    // Never send another DOWN while the earlier injected press is still
+    // owned. A failed UP must remain recorded for the shutdown drain.
+    if REPLAYED_WIN_DOWN.with(|held| held.get() & bit != 0) {
+        return;
+    }
+    if send_win_inputs(&[win_input(vk_code, false)]) == 1 {
+        REPLAYED_WIN_DOWN.with(|held| held.set(held.get() | bit));
+    } else {
         opentaskbar_core::log::warn(format!(
-            "Win-key replay SendInput sent {sent} of 1 events (vk=0x{vk_code:02X})."
+            "Could not replay swallowed Win DOWN (vk=0x{vk_code:02X})."
         ));
+    }
+}
+
+/// Finish only the synthetic Win DOWN actually injected by this hook.
+fn release_replayed_win_down(vk_code: u16) {
+    let bit = replayed_win_bit(vk_code);
+    if bit == 0 || !REPLAYED_WIN_DOWN.with(|held| held.get() & bit != 0) {
+        return;
+    }
+    if send_win_inputs(&[win_input(vk_code, true)]) == 1 {
+        REPLAYED_WIN_DOWN.with(|held| held.set(held.get() & !bit));
+    } else {
+        opentaskbar_core::log::warn(format!(
+            "Could not release owned replayed Win DOWN (vk=0x{vk_code:02X})."
+        ));
+    }
+}
+
+/// A hook setting change or shutdown must drain both independently owned
+/// synthetic Win presses, without releasing physical modifier keys.
+fn drain_replayed_win_down() {
+    release_replayed_win_down(VK_LWIN);
+    release_replayed_win_down(VK_RWIN);
+}
+
+/// Clears the per-key state owned by `win_key_hook`. Only an actual hook
+/// install or removal may do this: resetting on every settings sync would drop
+/// a swallowed Win press mid-chord, lose the Win+D/digit latch while the key is
+/// still held, clear the Show Desktop latch while `D` is held (letting the next
+/// auto-repeat dispatch a second toggle), or clear the consumed flag before the
+/// Win key-up and open the Start menu.
+fn reset_win_key_hook_state() {
+    drain_replayed_win_down();
+    WIN_KEY_ALONE.with(|flag| flag.set(false));
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
+    WIN_SLOT_KEY_LATCH.with(|latch| latch.set(0));
+    WIN_KEY_DOWN_MONITOR.with(|monitor| monitor.set(0));
+    LAST_WIN_TOGGLE_POST.with(|slot| slot.set(None));
+    SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
+    SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
+    // A buffered press whose keyup will now pass unanswered must not leak into
+    // the next press after the hook is reinstalled.
+    BUFFERED_WIN_KEY.with(|slot| slot.set(None));
+}
+
+/// Injects a complete Win tap in one `SendInput` batch, so the down and up stay
+/// adjacent in the input stream and the down can never be split from its up.
+fn inject_win_tap(vk_code: u16) {
+    let inputs = [win_input(vk_code, false), win_input(vk_code, true)];
+    let sent = send_win_inputs(&inputs);
+    if sent != inputs.len() {
+        opentaskbar_core::log::warn(format!(
+            "Win-key tap SendInput sent {sent} of {} events (vk=0x{vk_code:02X}).",
+            inputs.len()
+        ));
+        if sent == 1 {
+            // Only our synthetic DOWN was delivered. The physical UP was
+            // swallowed by the hook, so attempt to balance that owned DOWN
+            // before leaving the callback. Never release a physical key.
+            let released = send_win_inputs(&[win_input(vk_code, true)]);
+            if released != 1 {
+                REPLAYED_WIN_DOWN.with(|held| held.set(held.get() | replayed_win_bit(vk_code)));
+                opentaskbar_core::log::warn(format!(
+                    "Could not balance partially injected Win tap (vk=0x{vk_code:02X})."
+                ));
+            }
+        }
+    }
+}
+
+/// Owns the release of a swallowed Win chord. The consumed latch stops the
+/// Win key-up from re-arming the alone-tap path, and the harmless unassigned
+/// mask key tells Windows the Win press had company, so releasing Win cannot
+/// open the Start menu. The mask events are injected and therefore ignored by
+/// this hook.
+fn mask_consumed_win_combo() {
+    WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
+    // SAFETY: `VK_WIN_COMBO_MASK` is an unassigned VK; injected events are
+    // ignored by this hook.
+    unsafe {
+        keybd_event(VK_WIN_COMBO_MASK, 0, 0, 0);
+        keybd_event(VK_WIN_COMBO_MASK, 0, KEYEVENTF_KEYUP_FLAG, 0);
     }
 }
 
 /// Detects standalone Windows-key taps (debounced), `Win+1..9` dock slot shortcuts,
 /// and hardware volume keys (when Dynamic Island replaces Windows's volume OSD).
 pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::Keyboard);
+    let _slow = HookCallbackTimer::new("keyboard");
     let msg = wparam as u32;
     if code >= 0
         && lparam != 0
         && matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP)
     {
         let info = unsafe { &*(lparam as *const KbdLlHookStruct) };
+        latency.note_event_time(info.time);
         let injected = is_injected_key_event(info.flags);
         let is_key_down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if !is_key_down && !injected {
+            WIN_SLOT_KEY_LATCH.with(|latch| {
+                latch.set(latch.get() & !layout::win_slot_latch_bit(info.vk_code));
+            });
+        }
 
         // Read the previous tap state, then clear it unconditionally BEFORE the
         // injected/modifier/gate checks: a rejected key must never leave a
@@ -844,25 +1877,23 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             if replacement_enabled {
                 monitor = foreground_monitor_or_cursor_fallback();
                 let (left, top, right, bottom) = monitors::start_button_anchor_for_monitor(monitor);
-                let applied = monitors::anchor_is_valid((left, top, right, bottom))
-                    && opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
+                // The hook runs under LowLevelHooksTimeout: no per-key logging.
+                // A valid cached canvas that cannot be moved is the only
+                // actionable failure, and it is rare enough to log.
+                if monitors::anchor_is_valid((left, top, right, bottom))
+                    && !opentaskbar_shell::flyout_reposition::apply_cached_start_canvas(
                         opentaskbar_shell::flyout_reposition::Anchor {
                             left,
                             top,
                             right,
                             bottom,
                         },
-                    );
-                opentaskbar_core::log::result(
-                    "WinKeyPreposition",
-                    "keydown",
-                    applied,
-                    applied,
-                    &[
-                        ("monitor", format!("{monitor:#x}")),
-                        ("anchor", format!("{left},{top}-{right},{bottom}")),
-                    ],
-                );
+                    )
+                {
+                    opentaskbar_core::log::warn(format!(
+                        "WinKeyPreposition could not move the cached Start canvas (monitor={monitor:#x})"
+                    ));
+                }
             }
             // Same conditions under which the alone-tap keyup used to be
             // swallowed for the dock toggle (replacement + flyout + a dock
@@ -907,8 +1938,12 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
         {
             let now = Instant::now();
             let debounce_allowed = !buffered.combo_seen
-                && LAST_WIN_REVEAL_POST
-                    .with(|slot| win_key_reveal_debounce_allowed(slot.get(), now));
+                && LAST_WIN_TOGGLE_POST.with(|slot| {
+                    slot.get().is_none_or(|previous| {
+                        now.saturating_duration_since(previous)
+                            >= crate::dock::monitors::START_TOGGLE_DEBOUNCE
+                    })
+                });
             let action = win_tap_decide(
                 &mut buffered_state,
                 WinTapEvent {
@@ -926,51 +1961,71 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             BUFFERED_WIN_KEY.with(|slot| slot.set(buffered_state));
             match action {
                 WinTapAction::SwallowUpToggle => {
-                    LAST_WIN_REVEAL_POST.with(|slot| slot.set(Some(now)));
-                    // One reveal + one toggle, then `return 1` before
-                    // the gated branch below: neither message double-posts.
-                    DOCK_HWNDS.with(|list| {
-                        for hwnd in list.borrow().iter() {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    *hwnd as HWND,
-                                    WM_APP_WINKEY_REVEAL,
-                                    buffered.monitor,
-                                    0,
-                                );
+                    // The original physical DOWN was swallowed. If the
+                    // owning dock cannot accept the toggle, replay a complete
+                    // native tap rather than silently swallowing the gesture.
+                    let mut posted = false;
+                    if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                        for hwnd in list.iter() {
+                            if *hwnd != 0
+                                && (buffered.monitor == 0
+                                    || unsafe {
+                                        MonitorFromWindow(*hwnd as HWND, MONITOR_DEFAULTTONEAREST)
+                                            as usize
+                                    } == buffered.monitor)
+                            {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        *hwnd as HWND,
+                                        WM_APP_WINKEY_REVEAL,
+                                        buffered.monitor,
+                                        0,
+                                    );
+                                    if PostMessageW(
+                                        *hwnd as HWND,
+                                        WM_APP_WINKEY_START_TOGGLE,
+                                        buffered.monitor,
+                                        0,
+                                    ) != 0
+                                    {
+                                        posted = true;
+                                    }
+                                }
                             }
                         }
-                    });
-                    DOCK_HWNDS.with(|list| {
-                        for hwnd in list.borrow().iter() {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    *hwnd as HWND,
-                                    WM_APP_WINKEY_START_TOGGLE,
-                                    buffered.monitor,
-                                    0,
-                                );
-                            }
-                        }
-                    });
+                    }
+                    if posted {
+                        LAST_WIN_REVEAL_POST.with(|slot| slot.set(Some(now)));
+                        LAST_WIN_TOGGLE_POST.with(|slot| slot.set(Some(now)));
+                    } else {
+                        inject_win_tap(buffered.vk_code as u16);
+                        opentaskbar_core::log::warn(
+                            "Win-key toggle could not be queued; replayed native tap.",
+                        );
+                    }
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                    opentaskbar_core::log::result(
-                        "WinKeyStartToggle",
-                        "swallowed-keyup",
-                        true,
-                        true,
-                        &[("monitor", format!("{:#x}", buffered.monitor))],
-                    );
                     return 1;
                 }
                 WinTapAction::PassUpAfterInject => {
+                    // A swallowed physical DOWN cannot be completed by
+                    // forwarding a physical UP after a queued synthetic DOWN.
+                    // Close the synthetic pair ourselves and consume this UP.
+                    release_replayed_win_down(buffered.vk_code as u16);
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                    return 1;
                 }
                 WinTapAction::InjectWinDownAndPassUp => {
-                    inject_win_key_down(buffered.vk_code as u16);
+                    // The buffered keydown was swallowed. Replaying only the
+                    // down while passing the physical up would queue the down
+                    // *after* the up (SendInput never intersperses pending
+                    // input) and strand Win logically down. Replay a complete
+                    // tap instead and own the physical up.
+                    opentaskbar_core::log::debug(
+                        "Win tap debounce rejected; replaying a complete synthetic tap.",
+                    );
+                    inject_win_tap(buffered.vk_code as u16);
                     WIN_COMBO_CONSUMED.with(|flag| flag.set(false));
-                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                    return 1;
                 }
                 _ => {}
             }
@@ -1000,6 +2055,57 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             }
         }
 
+        // Win+D per-monitor Show Desktop. The native mode, injected events and
+        // chords with another modifier all pass through, so Windows keeps its
+        // global Show Desktop. One press is latched until the D key-up so
+        // auto-repeat toggles exactly once.
+        let d_vk = u32::from(b'D');
+        let phase = if !is_key_down {
+            ShowDesktopKeyPhase::Up
+        } else if SHOW_DESKTOP_KEY_LATCH.with(std::cell::Cell::get) {
+            ShowDesktopKeyPhase::Repeat
+        } else {
+            ShowDesktopKeyPhase::Down
+        };
+        let action = show_desktop_shortcut_decide(ShowDesktopShortcutEvent {
+            mode: show_desktop_intercept_mode(),
+            vk: info.vk_code,
+            d_vk,
+            phase,
+            injected,
+            win_held: win_down || buffered_at_entry.is_some(),
+            modifier: win_key_modifier_pressed(info.flags, ctrl_down, shift_down),
+        });
+        if info.vk_code == d_vk && !is_key_down {
+            SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(false));
+            SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.set(false));
+        } else {
+            match action {
+                ShowDesktopShortcutAction::SwallowRepeat => return 1,
+                ShowDesktopShortcutAction::Dispatch => {
+                    let dispatched = show_desktop_shortcut_target(
+                        show_desktop_intercept_mode(),
+                        cursor_monitor_handle(),
+                        active_window_monitor_handle(),
+                    )
+                    .is_some_and(post_show_desktop_shortcut);
+                    if dispatched {
+                        SHOW_DESKTOP_KEY_LATCH.with(|latch| latch.set(true));
+                        mask_consumed_win_combo();
+                        return 1;
+                    }
+                    // The event is not swallowed: Windows still performs its
+                    // native Show Desktop. Log once per press, not per repeat.
+                    if !SHOW_DESKTOP_KEY_SEEN.with(|seen| seen.replace(true)) {
+                        opentaskbar_core::log::warn(
+                            "Win+D interception could not reach a dock; keeping native Show Desktop.",
+                        );
+                    }
+                }
+                ShowDesktopShortcutAction::Pass => {}
+            }
+        }
+
         // Volume keys -> Dynamic Island Volume HUD (suppresses Windows OSD). Injected keys are
         // included: keyboard volume knobs are often driven by vendor software that injects
         // them, and OpenTaskbar itself never injects volume keys, so this cannot loop.
@@ -1014,9 +2120,13 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                 _ => None,
             };
             if let Some(action) = volume_action {
-                let primary = DOCK_HWNDS.with(|list| list.borrow().first().copied().unwrap_or(0));
+                let primary = ACTIVE_DOCK_HWNDS
+                    .try_lock()
+                    .ok()
+                    .and_then(|list| list.first().copied())
+                    .unwrap_or(0);
                 if primary != 0 {
-                    // SAFETY: `primary` is our live primary dock HWND on this UI thread.
+                    // SAFETY: `primary` is our live primary dock HWND; `PostMessageW` is thread-safe.
                     unsafe {
                         let _ = PostMessageW(primary as HWND, WM_APP_VOLUME_KEY, action, 0);
                     }
@@ -1047,19 +2157,27 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
             && (win_down || buffered_at_entry.is_some())
             && let Some(slot_idx) = shortcut
         {
-            WIN_COMBO_CONSUMED.with(|flag| flag.set(true));
+            let latch_bit = layout::win_slot_latch_bit(info.vk_code);
+            if WIN_SLOT_KEY_LATCH
+                .with(|latch| layout::win_slot_is_repeat(latch.get(), info.vk_code))
+            {
+                // Auto-repeat of a press this hook already dispatched: swallow
+                // it so one held chord never launches or toggles twice.
+                return 1;
+            }
             let shift_held = isize::from(shift_down < 0);
-            let primary = DOCK_HWNDS.with(|list| list.borrow().first().copied().unwrap_or(0));
-            if primary != 0 {
-                // Inject a harmless unassigned key so releasing `Win` after we swallow
-                // the digit does not cause Windows to open the Start menu.
-                // SAFETY: `VK_WIN_COMBO_MASK` is an unassigned VK; injected events are
-                // ignored by this hook.
-                unsafe {
-                    keybd_event(VK_WIN_COMBO_MASK, 0, 0, 0);
-                    keybd_event(VK_WIN_COMBO_MASK, 0, KEYEVENTF_KEYUP_FLAG, 0);
-                    let _ = PostMessageW(primary as HWND, WM_APP_WIN_SLOT, slot_idx, shift_held);
+            let primary = ACTIVE_DOCK_HWNDS
+                .try_lock()
+                .ok()
+                .and_then(|list| list.first().copied())
+                .unwrap_or(0);
+            if primary != 0
+                && unsafe {
+                    PostMessageW(primary as HWND, WM_APP_WIN_SLOT, slot_idx, shift_held) != 0
                 }
+            {
+                WIN_SLOT_KEY_LATCH.with(|latch| latch.set(latch.get() | latch_bit));
+                mask_consumed_win_combo();
                 return 1;
             }
         }
@@ -1106,9 +2224,9 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                             false
                         }
                     });
-                    if allowed {
-                        DOCK_HWNDS.with(|list| {
-                            for hwnd in list.borrow().iter() {
+                    if allowed && let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                        for hwnd in list.iter() {
+                            if *hwnd != 0 {
                                 unsafe {
                                     let _ = PostMessageW(
                                         *hwnd as HWND,
@@ -1118,7 +2236,7 @@ pub unsafe extern "system" fn win_key_hook(code: i32, wparam: WPARAM, lparam: LP
                                     );
                                 }
                             }
-                        });
+                        }
                         // No Start toggle here: alone taps that meet the
                         // toggle conditions were buffered at keydown and
                         // already answered (reveal + toggle, both swallowed)
@@ -1185,6 +2303,8 @@ pub unsafe extern "system" fn notification_alert_hook(
     if path.is_empty() {
         return;
     }
+    const MAX_NOTIFICATION_COUNTS: usize = 256;
+    const MAX_NOTIFICATION_ALERTS: usize = 64;
     if let Ok(mut counts) = NOTIFICATION_COUNTS.lock() {
         if let Some(entry) = counts
             .iter_mut()
@@ -1192,6 +2312,9 @@ pub unsafe extern "system" fn notification_alert_hook(
         {
             entry.1 = layout::notification_badge_count(entry.1, 1);
         } else {
+            if counts.len() >= MAX_NOTIFICATION_COUNTS {
+                counts.remove(0);
+            }
             counts.push((path.clone(), 1));
         }
     }
@@ -1204,6 +2327,9 @@ pub unsafe extern "system" fn notification_alert_hook(
         queue.push((path.clone(), hwnd as isize));
     }
     if let Ok(mut queue) = NOTIFICATION_ALERTS.lock() {
+        if queue.len() >= MAX_NOTIFICATION_ALERTS {
+            queue.remove(0);
+        }
         queue.push((path, hwnd as usize));
     }
     DOCK_HWNDS.with(|list| {
@@ -1251,22 +2377,64 @@ pub(crate) fn post_fullscreen_recheck() {
     }
 }
 
-/// Tells every dock that another app was activated by the window picker, so the
-/// dock records it for the click-to-toggle bridge.
-pub(crate) fn post_external_foreground_changed() {
-    let hwnds = {
-        let guard = ACTIVE_DOCK_HWNDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        collect_live_dock_hwnds(&guard)
-    };
-    for hwnd in hwnds {
-        // SAFETY: posting to a dock window; a destroyed window only makes it fail.
-        unsafe {
-            let _ = PostMessageW(hwnd as HWND, WM_APP_EXTERNAL_FOREGROUND, 0, 0);
+pub unsafe extern "system" fn external_minimize_hook(
+    _hook: HANDLE,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _id_event_thread: u32,
+    _time_ms: u32,
+) {
+    if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_null() {
+        return;
+    }
+    // Fullscreen state also changes when a window is minimized or restored,
+    // independently of whether Genie animations are enabled.
+    post_fullscreen_recheck();
+    let is_end = match event {
+        EVENT_SYSTEM_MINIMIZESTART => {
+            if !crate::dock::genie::is_genie_globally_enabled() {
+                return;
+            }
+            0isize
         }
+        EVENT_SYSTEM_MINIMIZEEND => 1isize,
+        _ => return,
+    };
+    DOCK_HWNDS.with(|list| {
+        if let Some(&dock_hwnd) = list.borrow().first()
+            && dock_hwnd != 0
+        {
+            // SAFETY: posting a lightweight notification to the primary dock HWND.
+            unsafe {
+                let _ = PostMessageW(
+                    dock_hwnd as HWND,
+                    WM_APP_EXTERNAL_MINIMIZE,
+                    hwnd as usize,
+                    is_end,
+                );
+            }
+        }
+    });
+}
+
+pub fn install_minimize_watch_hook() -> HANDLE {
+    // SAFETY: out-of-context WinEvent hook delivered on this UI thread; callback
+    // only posts a private message to the primary dock HWND.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            std::ptr::null_mut(),
+            Some(external_minimize_hook),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
     }
 }
+
 pub fn install_notification_alert_hook() -> HANDLE {
     unsafe {
         SetWinEventHook(
@@ -1289,7 +2457,25 @@ pub unsafe extern "system" fn mouse_wheel_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::MouseWheel);
+    let _slow = HookCallbackTimer::new("mouse-wheel");
     let msg = wparam as u32;
+    if code >= 0 && lparam != 0 {
+        // SAFETY: WH_MOUSE_LL supplies an MSLLHOOKSTRUCT for this callback.
+        let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        latency.note_event_time(info.time);
+        if matches!(
+            msg,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
+                | windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP
+        ) {
+            super::input_trace::hook_click(
+                msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN,
+                info.pt,
+            );
+        }
+        super::drag_input::route_mouse(msg, info.pt);
+    }
     if code >= 0 && (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && lparam != 0 {
         // Low-level hooks must not call WindowFromPoint (cross-thread / DPI
         // ambiguity). Post the raw coordinates + delta and let the UI thread
@@ -1298,26 +2484,26 @@ pub unsafe extern "system" fn mouse_wheel_hook(
         let delta = ((info.mouseData >> 16) & 0xffff) as u16;
         let payload = ((delta as usize) << 1) | usize::from(msg == WM_MOUSEHWHEEL);
         let point = layout::pack_cursor_point(info.pt.x, info.pt.y);
-        DOCK_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
+        if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+            for &hwnd in list.iter() {
                 unsafe {
                     let _ =
-                        PostMessageW(*hwnd as HWND, WM_APP_WHEEL_ROUTE, payload, point as LPARAM);
+                        PostMessageW(hwnd as HWND, WM_APP_WHEEL_ROUTE, payload, point as LPARAM);
                 }
             }
-        });
-        ISLAND_WHEEL_HWNDS.with(|list| {
-            for hwnd in list.borrow().iter() {
+        }
+        if let Ok(list) = ACTIVE_ISLAND_WHEEL_HWNDS.try_lock() {
+            for &hwnd in list.iter() {
                 unsafe {
                     let _ = PostMessageW(
-                        *hwnd as HWND,
+                        hwnd as HWND,
                         dynamic_island::WM_APP_ISLAND_WHEEL_ROUTE,
                         payload,
                         point as LPARAM,
                     );
                 }
             }
-        });
+        }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -1338,6 +2524,8 @@ pub unsafe extern "system" fn edge_reveal_hook(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let latency = super::input_trace::hook_latency(super::input_trace::HookKind::EdgeReveal);
+    let _slow = HookCallbackTimer::new("edge-reveal");
     let msg = wparam as u32;
     // No hidden dock => no reveal work, and a 1000 Hz mouse must not flood the UI
     // thread with messages while a hidden dock is waiting at the screen edge.
@@ -1358,17 +2546,187 @@ pub unsafe extern "system" fn edge_reveal_hook(
         });
         if due {
             let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            latency.note_event_time(info.time);
             let point = layout::pack_cursor_point(info.pt.x, info.pt.y);
-            DOCK_HWNDS.with(|list| {
-                for hwnd in list.borrow().iter() {
+            if let Ok(list) = ACTIVE_DOCK_HWNDS.try_lock() {
+                for &hwnd in list.iter() {
                     unsafe {
-                        let _ = PostMessageW(*hwnd as HWND, WM_APP_EDGE_REVEAL, 0, point as LPARAM);
+                        let _ = PostMessageW(hwnd as HWND, WM_APP_EDGE_REVEAL, 0, point as LPARAM);
                     }
                 }
-            });
+            }
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+const HOOK_THREAD_STOP_WARN: Duration = Duration::from_millis(250);
+
+struct DockHookThread {
+    thread_id: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DockHookThread {
+    fn start() -> Option<Self> {
+        super::input_trace::initialize_hook_trace();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
+        let join = std::thread::Builder::new()
+            .name("dock-input-hook".into())
+            .spawn(move || {
+                // SAFETY: installs low-level mouse and keyboard hooks on a dedicated
+                // message-only thread so dock UI/GPU work never stalls Windows
+                // LowLevelHooksTimeout or causes system-wide input micro-stutters.
+                unsafe {
+                    let hinstance = GetModuleHandleW(std::ptr::null());
+                    let wheel_hook: HHOOK =
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0);
+                    if wheel_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Mouse wheel hook install failed (0x{error:08X}); wheel routing and drag mirroring keep native behavior."
+                        ));
+                    }
+                    let edge_hook: HHOOK =
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0);
+                    if edge_hook.is_null() {
+                        let error = windows_sys::Win32::Foundation::GetLastError();
+                        opentaskbar_core::log::warn(format!(
+                            "Edge reveal hook install failed (0x{error:08X}); auto-hide reveal keeps pointer-message behavior."
+                        ));
+                    }
+                    let mut keyboard_hook: HHOOK = std::ptr::null_mut();
+                    let mut escape_hook: HHOOK = std::ptr::null_mut();
+                    let mut msg: MSG = std::mem::zeroed();
+                    // Force message queue creation before publishing the thread ID.
+                    windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                        &mut msg,
+                        std::ptr::null_mut(),
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_USER,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_USER,
+                        windows_sys::Win32::UI::WindowsAndMessaging::PM_NOREMOVE,
+                    );
+                    let tid = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+                    HOOK_THREAD_ID.store(tid, Ordering::Release);
+                    let _ = tx.send(Some(tid));
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_RESET_INPUT {
+                            reset_win_key_hook_state();
+                            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
+                            continue;
+                        }
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_KEYBOARD {
+                            let enabled = msg.wParam != 0;
+                            if enabled {
+                                if keyboard_hook.is_null() {
+                                    reset_win_key_hook_state();
+                                    keyboard_hook = SetWindowsHookExW(
+                                        WH_KEYBOARD_LL,
+                                        Some(win_key_hook),
+                                        hinstance,
+                                        0,
+                                    );
+                                    if keyboard_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Win-key keyboard hook install failed (0x{error:08X}); Win-key shortcuts, per-monitor Win+D, Win+digit slots and the volume HUD keep native behavior."
+                                        ));
+                                    }
+                                }
+                            } else if !keyboard_hook.is_null() {
+                                reset_win_key_hook_state();
+                                let _ = UnhookWindowsHookEx(keyboard_hook);
+                                keyboard_hook = std::ptr::null_mut();
+                            }
+                            continue;
+                        }
+                        if msg.hwnd.is_null() && msg.message == WM_HOOK_SYNC_ESCAPE {
+                            let enabled = msg.wParam != 0;
+                            LAST_ESCAPE_KEYDOWN.with(|last| last.set(None));
+                            if enabled {
+                                if escape_hook.is_null() {
+                                    escape_hook = SetWindowsHookExW(
+                                        WH_KEYBOARD_LL,
+                                        Some(escape_cancel_hook),
+                                        hinstance,
+                                        0,
+                                    );
+                                    if escape_hook.is_null() {
+                                        let error =
+                                            windows_sys::Win32::Foundation::GetLastError();
+                                        opentaskbar_core::log::warn(format!(
+                                            "Escape keyboard hook install failed (0x{error:08X}); Esc cannot cancel a dock drag."
+                                        ));
+                                    }
+                                }
+                            } else if !escape_hook.is_null() {
+                                let _ = UnhookWindowsHookEx(escape_hook);
+                                escape_hook = std::ptr::null_mut();
+                            }
+                            continue;
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    HOOK_THREAD_ID.store(0, Ordering::Release);
+                    drain_replayed_win_down();
+                    if !keyboard_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(keyboard_hook);
+                    }
+                    if !escape_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(escape_hook);
+                    }
+                    if !wheel_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(wheel_hook);
+                    }
+                    if !edge_hook.is_null() {
+                        let _ = UnhookWindowsHookEx(edge_hook);
+                    }
+                    // One bounded summary per hook-thread lifetime; the
+                    // histograms are per-process atomics and never log per key.
+                    super::input_trace::flush_hook_latency();
+                }
+            })
+            .ok()?;
+        let Some(thread_id) = rx.recv().ok().flatten() else {
+            let _ = join.join();
+            return None;
+        };
+        Some(Self {
+            thread_id,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for DockHookThread {
+    fn drop(&mut self) {
+        HOOK_THREAD_ID.store(0, Ordering::Release);
+        let stop_started = Instant::now();
+        // SAFETY: `thread_id` is a live Win32 thread with a message queue.
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                self.thread_id,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                0,
+                0,
+            );
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        // A hook callback that blocks (cross-process call, disk I/O, injected
+        // input) delays every keystroke in the session until this thread
+        // returns. Log a slow stop once so the shutdown log distinguishes it
+        // from ordinary teardown; the exit deadline still bounds the wait.
+        if stop_started.elapsed() >= HOOK_THREAD_STOP_WARN {
+            opentaskbar_core::log::warn(format!(
+                "Dock input hook thread took {} ms to stop; a blocked hook callback delays system-wide input.",
+                stop_started.elapsed().as_millis()
+            ));
+        }
+    }
 }
 
 pub fn external_file_drag_active() -> bool {
@@ -1416,7 +2774,7 @@ pub fn delete_files_to_recycle_bin(owner_hwnd: usize, paths: &[String]) -> bool 
 /// RAII guard for the dock UI thread's COM STA apartment and thread-local
 /// COM/WinRT/D2D/WARP caches.
 ///
-/// Releasing these caches *before* `CoUninitialize()` and *before* `main()` calls
+/// Releasing these caches *before* `OleUninitialize()` and *before* `main()` calls
 /// `std::process::exit()` guarantees no `ID2D1DCRenderTarget` (WARP/D3D11),
 /// `DispatcherQueueController`, `IVirtualDesktopManager`, or `IAudioMeterInformation`
 /// is dropped inside `LdrShutdownProcess`'s TLS teardown (where `d3d10warp.dll`
@@ -1427,10 +2785,10 @@ struct DockUiComGuard {
 
 impl DockUiComGuard {
     fn init() -> Self {
-        // SAFETY: initializes OLE (a COM STA, as the dock drop targets require) on the
-        // dock UI thread; `Drop` balances `OleUninitialize` only when this call succeeded
-        // (not `RPC_E_CHANGED_MODE`).
-        let com_initialized = unsafe { windows::Win32::System::Ole::OleInitialize(None) }.is_ok();
+        // SAFETY: initializes OLE/COM STA on the dock UI thread (required by
+        // `RegisterDragDrop`); `Drop` balances `OleUninitialize` only when this
+        // call succeeded (not `RPC_E_CHANGED_MODE`).
+        let com_initialized = unsafe { OleInitialize(None) }.is_ok();
         Self { com_initialized }
     }
 }
@@ -1446,17 +2804,47 @@ impl Drop for DockUiComGuard {
             // SAFETY: balances the successful `OleInitialize` in `init`, after
             // all UI-thread COM/WinRT/D2D objects have been released.
             unsafe {
-                windows::Win32::System::Ole::OleUninitialize();
+                OleUninitialize();
             }
         }
     }
 }
 
-pub fn run(mut settings: DockSettings) {
+pub fn run(
+    mut settings: DockSettings,
+    startup: settings::LoadedSettings,
+    runtime: crate::startup_options::DockRuntimeOptions,
+) {
+    // Display enumeration (GDI + CCD + WinRT) touches no UI-thread state, so it
+    // runs on a worker while the UI thread initializes OLE and registers its
+    // window class and messages; the result is joined before migrations need it.
+    let monitors_worker = std::thread::Builder::new()
+        .name("otb-monitors".to_owned())
+        .spawn(win32::enumerate_display_monitors)
+        .ok();
+    // Warm the process-wide Direct3D/Direct2D device in parallel with monitor
+    // enumeration and the rest of startup: its first creation is the single
+    // most expensive step of the first frame. Both paths meet at the same
+    // mutex-guarded OnceLock, so exactly one device generation is published.
+    let _graphics_warm = std::thread::Builder::new()
+        .name("otb-graphics-warm".to_owned())
+        .spawn(|| {
+            let _ = design::spatial_glass::shared_d3d11_device();
+            let _ = design::spatial_glass::shared_d2d_resources();
+        });
     let _com_guard = DockUiComGuard::init();
-    let mut all_monitors = win32::enumerate_display_monitors();
-    monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
-    monitors::migrate_monitor_bindings(&mut settings, &all_monitors);
+    // Overlapped enumeration result; a failed worker falls back to enumerating
+    // here so startup still gets the same monitor snapshot.
+    let mut all_monitors = monitors_worker
+        .and_then(|worker| worker.join().ok())
+        .unwrap_or_else(win32::enumerate_display_monitors);
+    // Migrate the in-memory snapshot first: only a snapshot that actually holds
+    // legacy bindings takes the write lock and re-reads the file.
+    monitors::migrate_reloaded_monitor_bindings(
+        &settings::settings_path(),
+        &mut settings,
+        &all_monitors,
+    );
 
     let class_name = wide("OpenTaskBarDock");
     let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -1475,6 +2863,9 @@ pub fn run(mut settings: DockSettings) {
 
     let reload_msg = unsafe { RegisterWindowMessageW(wide(settings_ui::RELOAD_MSG_NAME).as_ptr()) };
     RELOAD_MSG.store(reload_msg, Ordering::Relaxed);
+    let update_shutdown_msg =
+        unsafe { RegisterWindowMessageW(wide("OpenTaskbar.UpdateShutdown.v1").as_ptr()) };
+    UPDATE_SHUTDOWN_MSG.store(update_shutdown_msg, Ordering::Release);
     let hotkey_capture_msg = unsafe {
         RegisterWindowMessageW(wide(crate::ui::hotkey_capture::HOTKEY_CAPTURE_MSG_NAME).as_ptr())
     };
@@ -1482,18 +2873,13 @@ pub fn run(mut settings: DockSettings) {
     let shellhook_msg = unsafe { RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()) };
     SHELLHOOK_MSG.store(shellhook_msg, Ordering::Relaxed);
 
-    REBUILD_DOCKS.store(false, Ordering::SeqCst);
-    // The snapshot `run` was started with is the dock's merge baseline until the first
-    // write; reconcile it with the file once so startup writes never clobber a newer edit.
-    // A rejected file keeps the dock on its defaults for the session and flags writes
-    // as blocked, so the recoverable original is never replaced.
-    let startup_load = settings::load_with_recovery(&settings::settings_path());
-    let settings_unreadable = startup_load.unreadable;
-    let mut settings_baseline = if settings_unreadable.is_some() {
-        startup_load.settings
-    } else {
-        settings::try_load_from(&settings::settings_path()).unwrap_or_else(|_| settings.clone())
-    };
+    // The startup snapshot is the dock's merge baseline until the first write. It came
+    // from `settings.json` moments ago, so re-reading the file here would only repeat
+    // the same parse; the save path still re-reads under the lock before merging.
+    // A rejected file keeps the dock on its defaults and flags writes as blocked, so the
+    // recoverable original is never replaced; a later readable reload clears the flag.
+    let mut settings_unreadable = startup.unreadable;
+    let mut settings_baseline = startup.settings;
     // Omit WS_EX_NOACTIVATE so WM_MOUSEACTIVATE can selectively return
     // MA_ACTIVATE when clicking an app icon over an open Windows Start/Search
     // flyout (natively light-dismissing it and granting SetForegroundWindow
@@ -1501,86 +2887,157 @@ pub fn run(mut settings: DockSettings) {
     let ex_style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
     // Outlives dock rebuilds so app overlays set earlier survive a display change; dropped
     // when `run` returns, before `end_replacement` brings the native taskbar back.
-    let _overlay_tap =
+    // Safe Mode installs no shell event hooks; the overlay tap owns a WinEvent
+    // hook on Explorer, so it is skipped there like the live tray spy.
+    let _overlay_tap = if runtime.safe_mode {
+        None
+    } else {
         crate::platform::taskbar_overlay::OverlayIconTap::start(post_overlay_icons_changed)
             .inspect_err(|err| {
                 opentaskbar_core::log::warn(format!("App overlay badges unavailable: {err}"));
             })
-            .ok();
+            .ok()
+    };
+
+    // The graphics warm thread was already started at the top of `run`; the
+    // device creation there overlaps with everything above.
 
     loop {
+        super::widget_overflow::clear();
+        UPDATE_DOCK_READY.set(false);
         let startup_t0 = Instant::now();
+        // Queue the initial window enumeration on the persistent snapshot
+        // worker before the rest of startup: the result is plain data and is
+        // awaited only when slots are built, so the pass overlaps the settings
+        // loads, class setup and monitor migrations below instead of blocking
+        // the UI thread after them.
+        let (initial_snapshot_tx, initial_snapshot_rx) = std::sync::mpsc::channel();
+        tracker::enumerate_windows_async(initial_snapshot_tx);
         super::autohide::reset_hidden_dock_count();
-        window_picker::set_picker_enabled(settings.previews_enabled);
         crate::platform::launcher_compat::set_enabled(settings.command_palette_compat_enabled);
         set_win_key_reveal_gate(&settings);
         sync_replace_volume_osd(&settings);
         if tray::import_promoted_tray_icons(&mut settings) {
-            // Merge the import onto the current file instead of writing the whole
-            // startup snapshot, which could revert a Settings edit made since load.
-            // A rejected file must not be replaced by the session's defaults.
-            match (
-                settings_unreadable,
-                settings::try_load_from(&settings::settings_path()),
-            ) {
-                (Some(_), _) => opentaskbar_core::log::warn(
-                    "Imported tray pins not saved: settings file was rejected at load",
-                ),
-                (None, Ok(latest)) => {
-                    if let Ok(next) =
-                        settings::merge_edited_settings(&settings_baseline, &settings, latest)
-                        && let Err(error) = settings::save_to(&settings::settings_path(), &next)
-                    {
-                        opentaskbar_core::log::error(format!(
-                            "Could not save imported tray pins: {error}"
-                        ));
+            if runtime.safe_mode {
+                // Safe Mode is read-only: the imported pins stay in memory.
+                opentaskbar_core::log::info(
+                    "Safe Mode: imported tray pins were not saved to settings.",
+                );
+            } else {
+                // Merge the import onto the current file instead of writing the whole
+                // startup snapshot, which could revert a Settings edit made since load.
+                // A rejected file must not be replaced by the session's defaults.
+                match (
+                    settings_unreadable,
+                    settings::try_load_from(&settings::settings_path()),
+                ) {
+                    (Some(_), _) => opentaskbar_core::log::warn(
+                        "Imported tray pins not saved: settings file was rejected at load",
+                    ),
+                    (None, Ok(latest)) => {
+                        if let Ok(next) =
+                            settings::merge_edited_settings(&settings_baseline, &settings, latest)
+                            && let Err(error) = settings::save_to(&settings::settings_path(), &next)
+                        {
+                            opentaskbar_core::log::error(format!(
+                                "Could not save imported tray pins: {error}"
+                            ));
+                        }
                     }
+                    (None, Err(error)) => opentaskbar_core::log::warn(format!(
+                        "Could not merge imported tray pins: {error}"
+                    )),
                 }
-                (None, Err(error)) => opentaskbar_core::log::warn(format!(
-                    "Could not merge imported tray pins: {error}"
-                )),
             }
         }
         // Start the event-driven live system tray observer so active tray icons
         // report their exact owner HWND, uID, GUID, callback message, and version.
         // Community builds only: Store builds compile the `Shell_TrayWnd` observer
         // out and resolve tray menus through `explorer_tray` (UI Automation).
+        // Safe Mode installs no shell event hooks: the spy owns WinEvent hooks
+        // and a forwarding window, so it is an indirect path around Safe Mode's
+        // isolation even though it is not a low-level input hook.
         #[cfg(not(feature = "store"))]
-        crate::platform::live_tray::start();
+        if !runtime.safe_mode {
+            crate::platform::live_tray::start();
+        }
 
-        let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
-        let initial_pins = load_effective_pins(&settings);
-        let mut initial_running = tracker::enumerate_windows();
+        // One pin-directory load per startup: every monitor derives its own
+        // effective pins from this base instead of re-resolving all shortcuts.
+        let base_pins = load_base_pins();
+        let initial_pins = effective_pins(&base_pins, &settings);
+        // Awaited here: everything before this point ran while the worker was
+        // enumerating. A dead worker (sender dropped) falls back to the
+        // synchronous pass so startup still sees the live window set.
+        let initial_inventory: WindowSnapshot = initial_snapshot_rx
+            .recv()
+            .unwrap_or_else(|_| tracker::enumerate_windows().into());
+        let mut initial_running = initial_inventory.to_vec();
         if settings.current_desktop_only {
             initial_running.retain(|window| tracker::is_on_current_desktop(window.hwnd));
         }
-        let initial_slots = build_slots_for(&initial_pins, &initial_running, &[], &settings);
+        let initial_slots = build_slot_list(&initial_pins, &initial_running, None, &settings);
         let t_pins_ms = startup_t0.elapsed().as_millis();
 
         let target_monitors = resolve_dock_monitors(&all_monitors, &settings);
 
         let mut created: Vec<(HWND, *mut DockState)> = Vec::new();
+        let mut main_created = false;
+        // Taskbar replacement inputs captured from the main monitor's dock and
+        // started once the whole monitor loop has finished painting.
+        let mut main_replacement: Option<(usize, bool, i32, *mut DockState)> = None;
 
         for (mut monitor, is_main) in target_monitors {
+            if shutdown_requested() {
+                break;
+            }
+            let settings = scoped_dock_settings(settings.clone(), &monitor, !is_main);
+            let auto_hide = settings.auto_hide != AutoHideMode::Disabled;
+            let initial_pins = if !settings.mirror_main_dock
+                && settings
+                    .monitor_dock_pins
+                    .contains_key(monitor.settings_id())
+            {
+                effective_pins(&base_pins, &settings)
+            } else {
+                initial_pins.clone()
+            };
             // Scale dock-local DIPs while retaining the monitor's physical screen bounds.
             monitor.dpi_scale = monitors::display_dock_dpi_scale(&monitor, &settings);
-            let dpi_scale = monitor.dpi_scale;
             let mon_handle = monitor.handle;
             let monitor_is_primary = monitor.is_primary;
             let dock_layout = layout::secondary_dock_layout(&settings, is_main);
             let light_strip = dock_layout == layout::SecondaryLayout::LightStrip;
-            let initial_count = if light_strip { 0 } else { initial_slots.len() };
-            let monitor_effective = EffectiveMetrics::for_monitor(
+            let (dock_running, dock_slots) = if light_strip
+                || !settings.mirror_main_dock
+                || layout::monitor_local_apps(&settings, all_monitors.len())
+            {
+                let running = sync::dock_windows_for_monitor(
+                    &initial_running,
+                    &settings,
+                    mon_handle,
+                    all_monitors.len(),
+                );
+                let slots = build_dock_slots(
+                    &initial_pins,
+                    &running,
+                    None,
+                    &settings,
+                    light_strip_running_only(&settings, monitor.stable_id.as_deref(), light_strip),
+                    monitor_widgets_only(&settings, monitor.stable_id.as_deref(), !is_main),
+                );
+                (running, slots)
+            } else {
+                (initial_running.clone(), initial_slots.clone())
+            };
+            let initial_count = dock_slots.len();
+            let monitor_effective = EffectiveMetrics::beside_native_bar(
                 &settings,
-                monitor.width() as f32 / dpi_scale,
-                dpi_scale,
+                &monitor,
+                measure_native_bar(monitor.handle, None),
             );
-            let rect = compute_window_rect_with(
-                &settings,
-                initial_count,
-                monitor.clone(),
-                &monitor_effective,
-            );
+            let rect =
+                compute_window_rect_with(&settings, initial_count, &monitor, &monitor_effective);
             let create_param: *const std::ffi::c_void = if is_main {
                 std::ptr::dangling::<std::ffi::c_void>()
             } else {
@@ -1624,20 +3081,31 @@ pub fn run(mut settings: DockSettings) {
             }
             // Show without activating so startup never steals focus from the
             // user's active window now that activation is gated in WM_MOUSEACTIVATE.
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    hwnd,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
-                );
+            // The window stays hidden until `DockState::new` committed the first
+            // DirectComposition frame (see the success arm below), so startup
+            // never displays an empty redirection-bitmap-less window.
+            let session_notifications_registered =
+                unsafe { WTSRegisterSessionNotification(hwnd, 0) != 0 };
+            if !session_notifications_registered {
+                let error = std::io::Error::last_os_error();
+                opentaskbar_core::log::warn(format!(
+                    "Could not register dock session notifications: {error}"
+                ));
             }
-            file_drop_target::register(hwnd_val);
             let power_notify = unsafe {
                 DragAcceptFiles(hwnd, 1);
-                let _ = WTSRegisterSessionNotification(hwnd, 0);
                 if reload_msg != 0 {
                     ChangeWindowMessageFilterEx(
                         hwnd,
                         reload_msg,
+                        MSGFLT_ALLOW,
+                        std::ptr::null_mut(),
+                    );
+                }
+                if update_shutdown_msg != 0 {
+                    ChangeWindowMessageFilterEx(
+                        hwnd,
+                        update_shutdown_msg,
                         MSGFLT_ALLOW,
                         std::ptr::null_mut(),
                     );
@@ -1658,89 +3126,92 @@ pub fn run(mut settings: DockSettings) {
                 reload_msg,
                 settings.clone(),
                 initial_pins.clone(),
-                if light_strip {
-                    Vec::new()
-                } else {
-                    initial_slots.clone()
-                },
-                if light_strip {
-                    Vec::new()
-                } else {
-                    initial_running.clone()
-                },
+                dock_slots,
+                dock_running,
+                initial_inventory.clone(),
                 rect,
                 !is_main,
                 light_strip,
+                monitor_effective,
             ) {
                 Ok(mut state) => {
+                    main_created |= is_main;
+                    // `DockState::new` committed the first frame: reveal the
+                    // window now (never before) so no empty frame is shown.
+                    // SW_SHOWNOACTIVATE keeps focus on the user's active window.
+                    // Re-seed the native-visibility cache from the now-visible
+                    // HWND and reconcile, so a dock that must start hidden
+                    // (auto-hide, fullscreen) hides again immediately.
+                    // Evaluate fullscreen suppression before revealing the new
+                    // topmost HWND so a display-mode switch rebuild or startup
+                    // never flashes the dock over an active fullscreen game.
+                    state.refresh_fullscreen_state_now(Instant::now());
+                    state.evaluate_auto_hide();
+                    state.invalidate_native_visibility();
+                    if state.desired_native_visibility()
+                        != super::autohide::NativeDockVisibility::Hidden
+                    {
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                                hwnd,
+                                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                            );
+                        }
+                        state.invalidate_native_visibility();
+                    }
+                    state.sync_window_input_and_visibility();
+                    // Modern Explorer desktop drags use OLE IDataObject instead of
+                    // WM_DROPFILES. Keep legacy DragAcceptFiles only as fallback.
+                    if external_drop::register(hwnd_val) {
+                        unsafe { DragAcceptFiles(hwnd, 0) };
+                    }
                     state.settings_baseline.clone_from(&settings_baseline);
                     state.settings_unreadable = settings_unreadable;
                     state.sync_clipboard_history_listener();
+                    state.sync_screen_time_tracking();
                     let strip_px = state.effective.reserved_strip_px(&settings, state.dpi);
                     let main_desired_total_px = if is_main { strip_px } else { 0 };
                     if light_strip && !auto_hide {
-                        // Reuse Explorer's existing shelf when it is tall enough;
-                        // otherwise register an AppBar for the profile's secondary
-                        // shelf (52/60/68 DIP) and let Explorer trim the rect.
-                        let shelf_dips = layout::size_profile(&settings).secondary_shelf;
-                        let existing_px = if monitor_is_primary {
-                            opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
-                        } else {
-                            0
-                        };
-                        if layout::needs_own_shelf(existing_px, dpi_scale, shelf_dips) {
-                            let edge =
-                                layout::appbar_position_flags(layout::effective_edge(&settings));
-                            opentaskbar_shell::appbar::register(
-                                hwnd_val,
-                                0,
-                                "secondary-light-strip",
-                            );
-                            let missing =
-                                layout::missing_shelf_pixels(shelf_dips, existing_px, dpi_scale);
-                            let top = rect.1 - missing.min(rect.3.max(0));
-                            let requested = RECT {
-                                left: rect.0,
-                                top,
-                                right: rect.0 + rect.2,
-                                bottom: rect.1 + rect.3,
-                            };
-                            opentaskbar_shell::appbar::set_position(
-                                hwnd_val,
-                                edge,
-                                requested,
-                                true,
-                                "secondary-light-strip",
-                            );
-                            state.appbar_registered = true;
+                        // The painted pill determines the reservation, including at startup.
+                        let edge_kind = layout::effective_edge(&settings);
+                        let needs_reservation =
+                            state.light_strip_requested_rect().is_none_or(|rc| {
+                                let existing = if monitor_is_primary
+                                    && matches!(edge_kind, DockEdge::Bottom | DockEdge::Unknown)
+                                {
+                                    opentaskbar_shell::taskbar::native_bottom_taskbar_height_px()
+                                } else {
+                                    0
+                                };
+                                rc.bottom - rc.top > existing
+                            });
+                        if needs_reservation {
+                            let reason = SECONDARY_LIGHT_STRIP_APPBAR;
+                            let registered =
+                                opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                            state.appbar_reason = reason;
+                            state.appbar_recovery_pending = registered == 0;
+                            if registered != 0 {
+                                state.appbar_registered = true;
+                                state.sync_monitor_appbar(strip_px);
+                            }
                         }
-                    } else if !is_main && settings.mirror_main_dock && !auto_hide {
-                        // #178: a mirror dock is a full-size secondary taskbar, so
-                        // Explorer must reserve its edge too. Without this the
-                        // mirrored strip overlaps maximised windows on that monitor.
-                        let reason = "secondary-mirror-dock";
+                    } else if !is_main && !light_strip && !auto_hide {
+                        // Every full secondary dock owns a work-area reservation,
+                        // including docks with independently filtered windows.
+                        let reason = SECONDARY_DOCK_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                        state.appbar_reason = reason;
+                        state.appbar_recovery_pending = registered == 0;
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
-                            // A bottom mirror dock reserves the full bottom edge of
-                            // its monitor (matching `sync_monitor_appbar`), not just
-                            // the centered pill window width.
-                            let requested = if edge_kind == DockEdge::Bottom {
-                                RECT {
-                                    left: state.monitor.left,
-                                    top: (state.monitor.bottom - strip_px).max(state.monitor.top),
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                }
-                            } else {
-                                RECT {
-                                    left: rect.0,
-                                    top: rect.1,
-                                    right: rect.0 + rect.2,
-                                    bottom: rect.1 + rect.3,
-                                }
-                            };
+                            let requested = state.effective.appbar_rect(
+                                &settings,
+                                &state.monitor,
+                                rect.2,
+                                strip_px,
+                            );
                             let committed = if edge_kind == DockEdge::Bottom {
                                 opentaskbar_shell::appbar::set_position_bottom_exact(
                                     hwnd_val, requested, reason,
@@ -1759,32 +3230,19 @@ pub fn run(mut settings: DockSettings) {
                     } else if is_main && !monitor_is_primary && !auto_hide {
                         // Main dock placed on a non-primary target display: reserve a
                         // per-monitor AppBar on that display's edge instead of Monitor 1.
-                        let reason = "main-target-display";
+                        let reason = MAIN_TARGET_APPBAR;
                         let registered = opentaskbar_shell::appbar::register(hwnd_val, 0, reason);
+                        state.appbar_reason = reason;
+                        state.appbar_recovery_pending = registered == 0;
                         if registered != 0 {
                             let edge_kind = layout::effective_edge(&settings);
                             let edge = layout::appbar_position_flags(edge_kind);
-                            let requested = match edge_kind {
-                                DockEdge::Left => RECT {
-                                    left: state.monitor.left,
-                                    top: state.monitor.top,
-                                    right: state.monitor.left + rect.2,
-                                    bottom: state.monitor.bottom,
-                                },
-                                DockEdge::Right => RECT {
-                                    left: state.monitor.right - rect.2,
-                                    top: state.monitor.top,
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                },
-                                DockEdge::Bottom | DockEdge::Unknown => RECT {
-                                    left: state.monitor.left,
-                                    top: (state.monitor.bottom - main_desired_total_px)
-                                        .max(state.monitor.top),
-                                    right: state.monitor.right,
-                                    bottom: state.monitor.bottom,
-                                },
-                            };
+                            let requested = state.effective.appbar_rect(
+                                &settings,
+                                &state.monitor,
+                                rect.2,
+                                main_desired_total_px,
+                            );
                             let committed = if edge_kind == DockEdge::Bottom {
                                 opentaskbar_shell::appbar::set_position_bottom_exact(
                                     hwnd_val, requested, reason,
@@ -1802,6 +3260,8 @@ pub fn run(mut settings: DockSettings) {
                         }
                     }
                     state.power_notify = power_notify;
+                    state.session_notifications_registered = session_notifications_registered;
+                    state.log_monitor_geometry("startup");
                     state.shell_hook_registered = is_main;
                     if is_main {
                         state.volume_watcher = crate::platform::volume_watch::VolumeWatcher::start(
@@ -1815,23 +3275,42 @@ pub fn run(mut settings: DockSettings) {
                             ));
                         })
                         .ok();
-                    }
-                    if is_main {
                         state.sync_standalone_appbar(main_desired_total_px);
                         if settings.is_widget_enabled("stats") {
                             state.widget_runtime.ensure_system_info_async();
                         }
-                        crate::dock::tray::warm_tray_snapshot_cache();
                     }
+                    state.sync_power_mode_watcher();
                     state.sync_window_close_timer();
+                    super::widget_transfer::register_surface(
+                        super::widget_transfer::WidgetTransferSurface::Dock,
+                        hwnd_val,
+                        state.monitor.settings_id(),
+                    );
+                    super::widget_transfer::set_surface_bounds(
+                        hwnd_val,
+                        state.visible_pill_screen_rect(),
+                    );
+                    if !is_main {
+                        super::widget_overflow::register_target(&state.monitor);
+                    }
+                    state.wakes.set_at(
+                        super::wake_scheduler::WakeSource::Poll,
+                        std::time::Instant::now() + super::poll_interval(state.target_hidden),
+                    );
+                    state.arm_wake_timer();
                     let ptr = Box::into_raw(Box::new(state));
+                    // Retain the original allocation pointer for panic recovery.
+                    // DockState::drop unregisters it before the box is released.
+                    super::genie::register_live_show_desktop_state(ptr);
                     unsafe {
                         set_window_long_ptr(hwnd, GWLP_USERDATA, ptr as isize);
-                        SetTimer(hwnd, TIMER_POLL, 800, None);
-                        SetTimer(hwnd, TIMER_WIDGETS, 2000, None);
                         // Kick off the initial widget poll immediately instead of
                         // waiting 2 s for the first periodic timer tick.
                         let _ = PostMessageW(hwnd, WM_TIMER, TIMER_WIDGETS, 0);
+                        // Create the Dynamic Island windows only after the dock's
+                        // first frame is on screen.
+                        let _ = PostMessageW(hwnd, WM_APP_STARTUP_DEFERRED, 0, 0);
                     }
                     created.push((hwnd, ptr));
                     if is_main && crate::taskbar_consent::replacement_enabled() {
@@ -1843,11 +3322,12 @@ pub fn run(mut settings: DockSettings) {
                             // avoid reserving a bottom AppBar on Monitor 1.
                             0
                         };
-                        opentaskbar_shell::taskbar::begin_replacement(
-                            hwnd_val,
-                            auto_hide,
-                            replacement_appbar_px,
-                        );
+                        // Deferred until every dock has painted: replacement starts in a
+                        // fixed order inside `begin_replacement` (journal -> watchdog ->
+                        // hide) and only the moment it starts moves, never the fail-closed
+                        // contract. Running it here would make the second monitor's window
+                        // creation and first paint wait on the watchdog and AppBar RPCs.
+                        main_replacement = Some((hwnd_val, auto_hide, replacement_appbar_px, ptr));
                     }
                 }
                 Err(err) => {
@@ -1855,7 +3335,9 @@ pub fn run(mut settings: DockSettings) {
                         "Failed to initialize DirectComposition on monitor {mon_handle}: {err}",
                     ));
                     unsafe {
-                        WTSUnRegisterSessionNotification(hwnd);
+                        if session_notifications_registered {
+                            let _ = WTSUnRegisterSessionNotification(hwnd);
+                        }
                         if power_notify != 0 {
                             let _ = UnregisterPowerSettingNotification(power_notify);
                         }
@@ -1868,6 +3350,28 @@ pub fn run(mut settings: DockSettings) {
             }
         }
 
+        // Taskbar replacement starts only once every dock has painted. The order
+        // inside `begin_replacement` (journal -> watchdog -> hide) is unchanged;
+        // moving the whole call out of the monitor loop just stops it from
+        // delaying the remaining monitors' window creation and first paint.
+        if main_created && let Some((hwnd, auto_hide, appbar_px, ptr)) = main_replacement {
+            let start = opentaskbar_shell::taskbar::begin_replacement(hwnd, auto_hide, appbar_px);
+            opentaskbar_core::log::startup_mark(
+                "ReplacementBegin",
+                &[("result", format!("{start:?}"))],
+            );
+            *ACTIVE_DOCK_HWNDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                created.iter().map(|(hwnd, _)| *hwnd as usize).collect();
+            let retries = taskbar_started(start, TASKBAR_START_RETRY_ATTEMPTS);
+            // SAFETY: The newly created dock owns this allocation on the UI
+            // thread, and no state borrow remains after startup.
+            unsafe {
+                (*ptr).taskbar_start_retries = retries;
+            };
+        }
+
         opentaskbar_core::log::info(format!(
             "Dock ready in {} ms (pins+windows: {} ms, monitors: {}).",
             startup_t0.elapsed().as_millis(),
@@ -1876,11 +3380,34 @@ pub fn run(mut settings: DockSettings) {
         ));
 
         if created.is_empty() {
+            prepare_shutdown(ShutdownReason::DockInitializationFailed);
             opentaskbar_core::log::error("No dock windows could be created.");
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            end_replacement_for_shutdown();
+            settings_ui::close_spawned_settings_windows();
+            stop_shutdown_monitors();
+            DOCK_HWNDS.with(|list| list.borrow_mut().clear());
+            ACTIVE_DOCK_HWNDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            if let Ok(mut anchors) = SHELL_BUTTON_ANCHORS.lock() {
+                anchors.clear();
+            }
+            super::genie::restore_show_desktop_on_exit();
+            LIFECYCLE.terminate();
             break;
         }
+        if !main_created {
+            prepare_shutdown(ShutdownReason::DockInitializationFailed);
+            opentaskbar_core::log::error(
+                "The main dock could not be created; closing secondary docks.",
+            );
+        }
 
-        win32::trim_working_set();
+        // Post-startup housekeeping (working-set trim, tray snapshot warm) runs
+        // on the first poll tick so it never delays the first interactive turn
+        // of the message loop.
 
         DOCK_HWNDS.with(|list| {
             let mut guard = list.borrow_mut();
@@ -1896,54 +3423,120 @@ pub fn run(mut settings: DockSettings) {
             active.clear();
             active.extend(created.iter().map(|(hwnd, _)| *hwnd as usize));
         }
-        if let Some((main_hwnd, _)) = created.first() {
+        if runtime.hooks
+            && main_created
+            && let Some((main_hwnd, _)) = created.first()
+        {
             register_global_hotkeys(*main_hwnd as HWND, &settings);
         }
-        let wheel_hook: HHOOK =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_wheel_hook), hinstance, 0) };
-        let edge_hook: HHOOK =
-            unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(edge_reveal_hook), hinstance, 0) };
+        DOCK_UI_THREAD_ID.store(
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() },
+            Ordering::Relaxed,
+        );
+        // Safe Mode / `--disable-hooks` starts no low-level hook thread at all:
+        // no WH_MOUSE_LL, WH_KEYBOARD_LL, wheel or edge-reveal hook exists.
+        let hook_thread = if runtime.hooks {
+            DockHookThread::start()
+        } else {
+            None
+        };
         // The Escape hook is installed on demand when a dock item drag starts.
         set_tray_keyboard_gate(&settings);
-        sync_keyboard_hook(keyboard_hook_required_for(&settings));
+        sync_show_desktop_shortcut(&settings);
+        sync_keyboard_hook(runtime.hooks && keyboard_hook_required_for(&settings));
+        let _alt_tab = alt_tab_3d::sync_enabled(&settings);
         let alert_hook = install_notification_alert_hook();
+        let minimize_hook = install_minimize_watch_hook();
+        let move_hook = install_window_move_hook();
 
+        LIFECYCLE.running();
+        UPDATE_DOCK_READY.set(main_created);
+        acknowledge_update_startup();
+        if rebuild_pending() || shutdown_requested() {
+            // A synchronous creation callback can request a transition before
+            // the message loop starts receiving messages.
+            unsafe { PostQuitMessage(0) };
+        }
         let mut msg: MSG = unsafe { std::mem::zeroed() };
-        loop {
+        let (loop_end_reason, allows_rebuild) = loop {
             let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-            if ret <= 0 {
-                break;
+            if ret == 0 {
+                opentaskbar_core::log::info(format!(
+                    "Dock message loop received WM_QUIT (exit code {}).",
+                    msg.wParam
+                ));
+                break (ShutdownReason::UnexpectedMessageLoopExit, true);
+            }
+            if ret == -1 {
+                // Attribute an unexpected loop end instead of treating it as a
+                // requested shutdown: GetMessageW only fails on an invalid call.
+                opentaskbar_core::log::error(
+                    "Dock message loop GetMessageW failed; ending the loop.",
+                );
+                break (ShutdownReason::MessageLoopFailure, false);
             }
             unsafe {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-        }
+        };
 
-        let rebuilding = REBUILD_DOCKS.swap(false, Ordering::SeqCst);
+        // A sticky shutdown wins over any rebuild request that was queued
+        // after it; otherwise a late display/settings message could turn the
+        // pending exit into a rebuild after the taskbar was already restored.
+        let rebuild_reason = if allows_rebuild {
+            LIFECYCLE.take_rebuild()
+        } else {
+            None
+        };
+        let rebuilding = rebuild_reason.is_some();
+        let teardown_t0 = Instant::now();
         if !rebuilding {
+            // Arm the deadline before the key drain below: the drain waits on
+            // an in-flight chord and `SendInput`, which the backstop must still
+            // bound.
+            if !shutdown_requested() {
+                opentaskbar_core::log::error(format!(
+                    "Unexpected dock loop termination: {loop_end_reason}; no shutdown request recorded."
+                ));
+            }
+            prepare_shutdown(loop_end_reason);
+            // Final owner of synthetic modifier keydowns: stop new shell
+            // chords, wait for an in-flight one and release whatever it still
+            // holds before the process can exit with Win/Ctrl/Alt down.
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            // Restore Explorer before the remaining dock teardown (window
+            // destruction, GPU/DComp release, worker joins). Those steps are
+            // bounded by the shutdown deadline; the user's taskbar must not
+            // depend on them finishing first. Idempotent with the wndproc path.
+            end_replacement_for_shutdown();
             // The Settings UI is a separate `--settings` process; quitting the dock from the Exit
             // menu must close it as reference MainWindow.Window_Closed does with
             // SettingsWindow.CloseForShutdown(), otherwise its window stays on screen.
+            opentaskbar_core::log::info("Dock shutdown: closing settings windows.");
             settings_ui::close_spawned_settings_windows();
         }
 
-        if !wheel_hook.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(wheel_hook);
-            }
-        }
-        if !edge_hook.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(edge_hook);
-            }
-        }
         sync_keyboard_hook(false);
         clear_escape_hook_drags();
+        if !rebuilding {
+            opentaskbar_core::log::info("Dock shutdown: releasing input hook thread.");
+        }
+        drop(hook_thread);
         if !alert_hook.is_null() {
             unsafe {
                 let _ = UnhookWinEvent(alert_hook);
             }
+        }
+        if !minimize_hook.is_null() {
+            // SAFETY: `minimize_hook` came from `install_minimize_watch_hook`.
+            unsafe {
+                let _ = UnhookWinEvent(minimize_hook);
+            }
+        }
+        if !move_hook.is_null() {
+            // SAFETY: the hook was installed on this message-loop thread.
+            unsafe { UnhookWinEvent(move_hook) };
         }
         HOTKEYS_SUSPENDED.set(false);
         let owner = HOTKEY_OWNER.take();
@@ -1951,12 +3544,14 @@ pub fn run(mut settings: DockSettings) {
             unregister_global_hotkeys(owner as HWND);
         }
         if !rebuilding {
-            #[cfg(not(feature = "store"))]
-            crate::platform::live_tray::stop();
-            tray_host::stop_host();
-            crate::platform::radio::stop_state_monitor();
+            opentaskbar_core::log::info("Dock shutdown: stopping tray and radio monitors.");
+            stop_shutdown_monitors();
         }
         DOCK_HWNDS.with(|list| list.borrow_mut().clear());
+        PENDING_GENIE_ACTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         ACTIVE_DOCK_HWNDS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1967,9 +3562,18 @@ pub fn run(mut settings: DockSettings) {
         if rebuilding {
             opentaskbar_shell::taskbar::clear_appbar_registration();
         }
+        // Tear down WinRT SMTC event subscriptions and reset the cached session
+        // manager before destroying dock windows on both rebuild and shutdown.
+        crate::widgets::telemetry::unsubscribe_smtc_events();
 
+        if !rebuilding {
+            opentaskbar_core::log::info("Dock shutdown: destroying dock windows.");
+        }
         for (hwnd, ptr) in created {
             unsafe {
+                if !rebuilding || shutdown_requested() {
+                    (*ptr).finish_show_desktop_for_shutdown();
+                }
                 if (*ptr).appbar_registered {
                     opentaskbar_shell::appbar::unregister(hwnd as usize, (*ptr).appbar_reason);
                 }
@@ -1977,20 +3581,77 @@ pub fn run(mut settings: DockSettings) {
                     let _ = DeregisterShellHookWindow(hwnd);
                     (*ptr).shell_hook_registered = false;
                 }
-                WTSUnRegisterSessionNotification(hwnd);
+                if (*ptr).session_notifications_registered {
+                    let _ = WTSUnRegisterSessionNotification(hwnd);
+                    (*ptr).session_notifications_registered = false;
+                }
+                // User data is cleared before DestroyWindow, so WM_DESTROY can
+                // no longer reach DockState: release the accessible children
+                // while the dock and its state still exist.
+                cancel_capture_for_dock(hwnd);
+                drag_input::cancel(hwnd as usize);
+                (*ptr).accessible.borrow_mut().clear(hwnd);
                 set_window_long_ptr(hwnd, GWLP_USERDATA, 0);
-                DestroyWindow(hwnd);
+                // Release the DockState (its DirectComposition target and glass
+                // host) before the HWND they are bound to: USERDATA is already
+                // cleared, so nothing can reach the state from WM_DESTROY, and
+                // DWM cannot keep a stale target on a recycled handle.
                 drop(Box::from_raw(ptr));
+                DestroyWindow(hwnd);
             }
+        }
+        let restored_desktop = !rebuilding || shutdown_requested();
+        if restored_desktop {
+            super::genie::restore_show_desktop_on_exit();
         }
 
         if !rebuilding {
+            opentaskbar_core::log::info(format!(
+                "Dock shutdown: teardown complete in {} ms.",
+                teardown_t0.elapsed().as_millis()
+            ));
+            LIFECYCLE.terminate();
             break;
         }
-        opentaskbar_core::log::info("Rebuilding dock windows after display topology change.");
-        all_monitors = win32::enumerate_display_monitors();
-        monitors::migrate_saved_monitor_bindings(&settings::settings_path(), &all_monitors);
-        settings = settings::load_from(&settings::settings_path());
+        if shutdown_requested() {
+            // Shutdown can arrive after take_rebuild and during teardown.
+            // Complete the shutdown-only work that the rebuild path skipped.
+            opentaskbar_shell::taskbar::release_held_keys_for_shutdown();
+            end_replacement_for_shutdown();
+            settings_ui::close_spawned_settings_windows();
+            stop_shutdown_monitors();
+            if !restored_desktop {
+                super::genie::restore_show_desktop_on_exit();
+            }
+            LIFECYCLE.terminate();
+            break;
+        }
+        if let Some(reason) = rebuild_reason {
+            opentaskbar_core::log::info(format!(
+                "Rebuilding dock windows after {} change.",
+                reason.as_str()
+            ));
+        }
+        if let Some(current) = monitors::refresh_monitors() {
+            all_monitors = current;
+        } else {
+            opentaskbar_core::log::warn(
+                "Display enumeration incomplete during rebuild; keeping the last monitor snapshot.",
+            );
+        }
+        // Refresh the rejection flag with the rebuild's reload: re-applying the
+        // startup value would mark a file repaired since then unreadable again.
+        let mut reloaded = settings::load_with_recovery(&settings::settings_path());
+        if monitors::migrate_reloaded_monitor_bindings(
+            &settings::settings_path(),
+            &mut reloaded.settings,
+            &all_monitors,
+        ) {
+            // Migration rewrote the file under the lock; use the persisted snapshot.
+            reloaded = settings::load_with_recovery(&settings::settings_path());
+        }
+        settings = reloaded.settings;
+        settings_unreadable = reloaded.unreadable;
         settings_baseline = settings.clone();
         loc::set_language(&settings.language);
         design::fonts::apply_settings(&settings);
@@ -1999,7 +3660,10 @@ pub fn run(mut settings: DockSettings) {
 
 #[cfg(test)]
 mod run_fix_tests {
-    use super::{hotkey_signature, replace_volume_osd_enabled, win_key_reveal_debounce_allowed};
+    use super::{
+        HOOK_CALLBACK_WARN, group_editor_dock_reserve, hotkey_signature,
+        replace_volume_osd_enabled, slow_hook_warning, win_key_reveal_debounce_allowed,
+    };
     use opentaskbar_core::hotkey::HotkeyChoice;
     use opentaskbar_core::settings::DockSettings;
     use std::time::{Duration, Instant};
@@ -2018,6 +3682,26 @@ mod run_fix_tests {
             hotkey_signature(100, &settings),
             hotkey_signature(200, &settings)
         );
+    }
+
+    #[test]
+    fn slow_hook_warning_is_thresholded_and_one_shot() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        assert!(slow_hook_warning("keyboard", Duration::from_millis(199), &warned).is_none());
+        let message = slow_hook_warning("keyboard", HOOK_CALLBACK_WARN, &warned)
+            .expect("the first slow callback warns");
+        assert!(message.contains("200 ms"));
+        assert!(slow_hook_warning("keyboard", Duration::from_secs(5), &warned).is_none());
+    }
+
+    #[test]
+    fn group_editor_reserve_measures_the_dock_only_on_the_bottom_edge() {
+        // Dock window top at 1000, work-area bottom at 1080, 8 px gap.
+        assert_eq!(group_editor_dock_reserve(true, 1000, 1080, 8), Some(88));
+        // The reserve never goes negative when the work area already excludes
+        // the dock (rcWork bottom above the dock top).
+        assert_eq!(group_editor_dock_reserve(true, 1080, 1000, 8), Some(0));
+        assert_eq!(group_editor_dock_reserve(false, 1000, 1080, 8), None);
     }
 
     #[test]
@@ -2062,10 +3746,11 @@ mod run_fix_tests {
     #[test]
     fn keyboard_hook_is_installed_only_for_an_enabled_consumer() {
         use super::keyboard_hook_required;
-        assert!(!keyboard_hook_required(false, false, false));
-        assert!(keyboard_hook_required(true, false, false));
-        assert!(keyboard_hook_required(false, true, false));
-        assert!(keyboard_hook_required(false, false, true));
+        assert!(!keyboard_hook_required(false, false, false, false));
+        assert!(keyboard_hook_required(true, false, false, false));
+        assert!(keyboard_hook_required(false, true, false, false));
+        assert!(keyboard_hook_required(false, false, true, false));
+        assert!(keyboard_hook_required(false, false, false, true));
     }
 
     #[test]
@@ -2099,9 +3784,14 @@ mod run_fix_tests {
 
     #[test]
     fn startup_never_installs_a_permanent_escape_hook() {
-        let source = include_str!("run.rs");
-        let forbidden = ["sync_escape_hook(", "true);"].concat();
-        assert!(!source.contains(&forbidden));
-        assert!(source.contains("sync_keyboard_hook(keyboard_hook_required_for(&settings));"));
+        // Production part only: the full source contains this test's own
+        // needle literals, which would seal the assertions.
+        let (source, _) = include_str!("run.rs")
+            .split_once("mod run_fix_tests {")
+            .expect("test module must remain present");
+        assert!(!source.contains("sync_escape_hook(true);"));
+        assert!(source.contains(
+            "sync_keyboard_hook(runtime.hooks && keyboard_hook_required_for(&settings));"
+        ));
     }
 }

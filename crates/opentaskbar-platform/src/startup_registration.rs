@@ -4,11 +4,9 @@
 //! `StartupApproved\Run` disable flag, and repair stale shortcuts in the
 //! Startup folder. Packaged (MSIX) builds must use the manifest `StartupTask`
 //! instead; we never write a Run key for them and remove stale ones on startup.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::single_match_else)]
 
 use std::ffi::c_void;
@@ -25,6 +23,10 @@ use opentaskbar_core::log;
 
 use super::app_identity::{self, StartupPolicy};
 use super::logon_task;
+
+mod consent;
+pub use consent::{PROMPT_ARG, acquire_dock, elevated, set_elevated, supports_elevated_startup};
+use consent::{prompt_requested, run_command};
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_RUN_KEY: &str =
@@ -563,7 +565,9 @@ pub fn set_enabled(enabled: bool) -> Option<&'static str> {
             }
         }
         StartupPolicy::RunKey => {
-            let exe = std::env::current_exe().ok()?;
+            let Ok(exe) = std::env::current_exe() else {
+                return Some("StartupPathError");
+            };
             let path = exe.to_string_lossy();
             let normalized = if enabled {
                 if !is_valid_startup_executable(&path, None) {
@@ -580,7 +584,7 @@ pub fn set_enabled(enabled: bool) -> Option<&'static str> {
                 return Some("StartupWriteError");
             };
             let ok = if enabled {
-                write_string(key, VALUE_NAME, &format!("\"{normalized}\""))
+                write_string(key, VALUE_NAME, &run_command(&normalized, false))
             } else {
                 delete_value(key, VALUE_NAME);
                 true
@@ -630,7 +634,11 @@ fn sync_unpackaged_run_entry(normalized: &str) {
         return;
     }
     if let Some(key) = open_key(RUN_KEY, true) {
-        write_string(key, VALUE_NAME, &format!("\"{normalized}\""));
+        write_string(
+            key,
+            VALUE_NAME,
+            &run_command(normalized, command.as_deref().is_some_and(prompt_requested)),
+        );
         // SAFETY: key handle closed before returning.
         unsafe { RegCloseKey(key) };
         log::info("Updated startup Run registration to the current executable.");
@@ -706,7 +714,9 @@ pub fn sync_all() -> Option<&'static str> {
                 return Some("StartupPathError");
             }
             sync_unpackaged_run_entry(&normalized);
-            ensure_startup_approved_byte0();
+            if !elevated() {
+                ensure_startup_approved_byte0();
+            }
             let result = refresh_portable_target();
             if let Some(folder) = startup_folder()
                 && folder.is_dir()
@@ -897,7 +907,11 @@ pub fn refresh_portable_target() -> Option<&'static str> {
         unsafe { RegCloseKey(key) };
         return None;
     }
-    let ok = write_string(key, VALUE_NAME, &format!("\"{path}\""));
+    let ok = write_string(
+        key,
+        VALUE_NAME,
+        &run_command(&path, command.as_deref().is_some_and(prompt_requested)),
+    );
     // SAFETY: key handle closed before returning.
     unsafe { RegCloseKey(key) };
     if ok { None } else { Some("StartupWriteError") }

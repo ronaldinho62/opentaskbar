@@ -616,6 +616,22 @@ fn release_drops_every_retained_prayer_artifact() {
 }
 
 #[test]
+fn applying_a_disk_cache_read_publishes_it_and_clears_the_error() {
+    let cache = fixture_cache();
+    let mut runtime = PrayerRuntime {
+        error: Some(PrayerFetchError::Network),
+        ..Default::default()
+    };
+    // The read itself runs outside the runtime lock; publishing it under the
+    // lock replaces the stale pair and drops the previous error.
+    runtime.apply_disk_cache(Some(cache.clone()));
+    assert_eq!(runtime.cache, Some(cache));
+    assert!(runtime.error.is_none());
+    runtime.apply_disk_cache(None);
+    assert!(runtime.cache.is_none());
+}
+
+#[test]
 fn interrupted_atomic_replace_never_leaves_a_partial_schedule() {
     // A malformed temp sibling (interrupted write) never parses as a valid cache, and the
     // atomic replace contract removes it on the next successful write.
@@ -628,7 +644,7 @@ fn interrupted_atomic_replace_never_leaves_a_partial_schedule() {
         std::process::id()
     ));
     std::fs::write(&path, truncated).unwrap();
-    assert!(atomic_prayer_write(&path, raw.as_bytes()));
+    assert!(atomic_write_file(&path, raw.as_bytes()));
     let loaded = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(path).unwrap();
     assert!(loaded.len() < 500);

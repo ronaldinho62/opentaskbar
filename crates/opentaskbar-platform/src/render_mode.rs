@@ -2,7 +2,6 @@
 //! startup can read it before any GPUI window exists. Software rendering saves
 //! roughly 100 MB of private memory at the cost of less fluid magnification and
 //! flyouts; the choice takes effect at the next start.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::bool_to_int_with_if)]
 
 use std::sync::atomic::{AtomicI8, Ordering};
@@ -97,10 +96,6 @@ pub fn apply() {
         "Render mode: {}",
         if software { "software" } else { "auto" }
     ));
-}
-
-pub fn clear_override() {
-    OVERRIDE.store(-1, Ordering::Relaxed);
 }
 
 #[cfg(test)]

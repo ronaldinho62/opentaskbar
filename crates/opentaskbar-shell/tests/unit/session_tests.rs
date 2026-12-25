@@ -11,6 +11,44 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
+fn final_shutdown_rejects_a_late_dock_rebuild() {
+    let _serial = serial();
+    assert!(configure_replacement(0x1234, false, 64));
+    let token = replacement_generation();
+    begin_shutdown();
+    assert!(!session_token_still_current(token));
+    assert!(!configure_replacement(0x5678, false, 64));
+    stop_replacement_session(false);
+    // Other tests share the process-wide runtime; production never clears this flag.
+    runtime().shutting_down = false;
+}
+
+#[test]
+fn only_the_last_stale_writer_owns_the_restore() {
+    let mut state = RuntimeState::new();
+    state.generation = 2;
+    state.shell_operations = 2;
+    assert!(!state.finish_shell_operation(1, false));
+    assert!(!state.restoring);
+    assert!(state.finish_shell_operation(1, false));
+    assert_eq!(state.shell_operations, 0);
+    assert!(state.restoring);
+
+    state.restoring = false;
+    state.shell_operations = 1;
+    assert!(!state.finish_shell_operation(2, true));
+    assert!(!state.restoring);
+
+    state.restoring = true;
+    state.shell_operations = 1;
+    assert!(!state.finish_shell_operation(1, false));
+    assert!(
+        state.restore_pending,
+        "the active restore must retry after the last writer"
+    );
+}
+
+#[test]
 fn degraded_budget_covers_45_attempts_then_exhausts() {
     for attempt in 1..=45 {
         let decision = evaluate_degraded_reconcile_retry(attempt);
@@ -131,6 +169,24 @@ fn ensure_shell_hooks_installed_retries_boundedly_and_stays_retryable_on_failure
 }
 
 #[test]
+fn shutdown_joins_the_shell_event_pump() {
+    let _serial = serial();
+    // Leave no pump from an earlier test.
+    shutdown_shell_hooks();
+    // The pump exits right after start, so shutdown's bounded wait observes a
+    // finished thread and must join it instead of leaving the handle behind.
+    FORCE_HOOK_FAILURE.store(true, Ordering::SeqCst);
+    assert!(spawn_shell_hook_thread_once());
+    shutdown_shell_hooks();
+    FORCE_HOOK_FAILURE.store(false, Ordering::SeqCst);
+    assert!(!SHELL_HOOK_RUNNING.load(Ordering::Acquire));
+    assert!(
+        SHELL_HOOK_JOIN.lock().is_ok_and(|slot| slot.is_none()),
+        "shutdown must consume the pump's join handle"
+    );
+}
+
+#[test]
 fn end_replacement_session_preserves_hook_registration_for_next_begin() {
     let _serial = serial();
     CALLBACK_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -181,6 +237,123 @@ fn restore_verification_needs_two_consecutive_clean_passes() {
     assert_eq!(restore_observation(false, 1), (0, false));
     assert_eq!(restore_observation(true, 0), (1, false));
     assert_eq!(RESTORE_REQUIRED_CLEAN_PASSES, 2);
+}
+
+#[test]
+fn settle_recheck_needs_two_consecutive_reveal_free_passes() {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let run = |observations: &[Option<bool>]| {
+        let mut samples = observations.iter().copied();
+        verify_settled(RESTORE_SETTLE_ATTEMPTS, Duration::ZERO, deadline, || {
+            samples.next().flatten()
+        })
+    };
+    assert!(run(&[Some(true), Some(true)]));
+    // A re-hide between two samples resets the streak; the bounded samples cannot rebuild it.
+    assert!(!run(&[Some(true), Some(false), Some(true)]));
+    // A dead lease is not a clean sample.
+    assert!(!run(&[None, Some(true)]));
+    assert!(run(&[None, Some(true), Some(true)]));
+    assert!(!run(&[Some(false), Some(false), Some(false)]));
+}
+
+#[test]
+fn settle_recheck_is_bounded_by_attempts_and_budget() {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut requested = 0;
+    assert!(!verify_settled(
+        RESTORE_SETTLE_ATTEMPTS,
+        Duration::ZERO,
+        deadline,
+        || {
+            requested += 1;
+            Some(false)
+        }
+    ));
+    assert_eq!(requested, RESTORE_SETTLE_ATTEMPTS);
+
+    // An exhausted budget stops before the first sample.
+    let mut observed = 0;
+    assert!(!verify_settled(3, Duration::ZERO, Instant::now(), || {
+        observed += 1;
+        Some(true)
+    }));
+    assert_eq!(observed, 0);
+
+    // A 1 ms budget with a 1 s interval: the sleep is clamped and the
+    // post-sleep check stops the loop before any sample. `thread::sleep`
+    // sleeps at least the requested time, so this is deterministic.
+    let mut late_samples = 0;
+    assert!(!verify_settled(
+        RESTORE_SETTLE_ATTEMPTS,
+        Duration::from_secs(1),
+        Instant::now() + Duration::from_millis(1),
+        || {
+            late_samples += 1;
+            Some(true)
+        }
+    ));
+    assert_eq!(late_samples, 0);
+}
+
+#[test]
+fn settle_sleep_is_clamped_to_the_remaining_budget() {
+    use std::time::{Duration, Instant};
+    let base = Instant::now();
+    let deadline = base + Duration::from_millis(100);
+    let interval = Duration::from_millis(60);
+    assert_eq!(
+        settle_sleep_remaining(base, deadline, interval),
+        Some(interval)
+    );
+    assert_eq!(
+        settle_sleep_remaining(base + Duration::from_millis(80), deadline, interval),
+        Some(Duration::from_millis(20))
+    );
+    assert_eq!(settle_sleep_remaining(deadline, deadline, interval), None);
+    assert_eq!(
+        settle_sleep_remaining(deadline + Duration::from_millis(1), deadline, interval),
+        None
+    );
+}
+
+#[test]
+fn restore_commit_keeps_the_journal_and_watchdog_on_ambiguity() {
+    let no_commit = RestoreCommit {
+        clear_journal: false,
+        authorize_exit: false,
+    };
+    // A restore that is not verified/settled must not touch either authority.
+    assert_eq!(restore_commit(false, false, true), no_commit);
+    assert_eq!(restore_commit(false, true, true), no_commit);
+    // Settled, not shutting down: the journal may go and exit is authorized.
+    assert_eq!(
+        restore_commit(true, false, true),
+        RestoreCommit {
+            clear_journal: true,
+            authorize_exit: true,
+        }
+    );
+    // Final shutdown keeps the journal for the watchdog but authorizes exit.
+    assert_eq!(
+        restore_commit(true, true, true),
+        RestoreCommit {
+            clear_journal: false,
+            authorize_exit: true,
+        }
+    );
+    // Failed flyout restore: the journal may clear but no exit authority.
+    assert_eq!(
+        restore_commit(true, false, false),
+        RestoreCommit {
+            clear_journal: true,
+            authorize_exit: false,
+        }
+    );
+    // Shutdown without flyouts: nothing to authorize.
+    assert_eq!(restore_commit(true, true, false), no_commit);
 }
 
 #[test]

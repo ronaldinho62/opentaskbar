@@ -13,7 +13,8 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::telemetry::{
-    Arc, Duration, Instant, Mutex, has_dpapi_secret, loc, read_dpapi_secret, winhttp_json,
+    Arc, Duration, Instant, Mutex, has_dpapi_secret, http::winhttp_auth_json as winhttp_json, loc,
+    read_dpapi_secret, spawn_named,
 };
 
 pub const SOCIAL_YOUTUBE_ID: &str = "social_youtube";
@@ -129,7 +130,10 @@ pub const SOCIAL_AUTH_ERROR_RETRY_SECS: u64 = 600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SocialError {
     NotConfigured,
+    ApiKeyRequired,
     Unauthorized,
+    Restricted,
+    AccountMismatch,
     NotFound,
     RateLimited { retry_after_secs: Option<u32> },
     Network,
@@ -141,7 +145,10 @@ impl SocialError {
     pub const fn status_key(self) -> &'static str {
         match self {
             Self::NotConfigured => "SocialStatusConfigure",
+            Self::ApiKeyRequired => "SocialStatusApiKeyRequired",
             Self::Unauthorized => "SocialStatusAuthError",
+            Self::Restricted => "SocialStatusRestricted",
+            Self::AccountMismatch => "SocialAccountMismatch",
             Self::NotFound => "SocialStatusNotFound",
             Self::RateLimited { .. } => "SocialStatusRateLimited",
             Self::Network | Self::InvalidResponse => "SocialStatusUnavailable",
@@ -169,6 +176,7 @@ pub struct SocialWidgetSnapshot<T> {
     pub retry_at: Option<Instant>,
     pub target_id: String,
     pub generation: u64,
+    pub had_secret: bool,
 }
 
 impl<T> Default for SocialWidgetSnapshot<T> {
@@ -181,6 +189,7 @@ impl<T> Default for SocialWidgetSnapshot<T> {
             retry_at: None,
             target_id: String::new(),
             generation: 0,
+            had_secret: false,
         }
     }
 }
@@ -329,9 +338,21 @@ pub fn format_grouped_count_for_locale(count: u64, lang: &str) -> String {
     out
 }
 
-/// True when the widget has both a non-empty target ID/handle and a stored DPAPI secret.
+/// True when the widget has a valid target ID/handle and, for token-gated platforms
+/// (YouTube, Instagram, X), a stored DPAPI secret. Twitch and Kick work without an API key.
 pub fn social_is_configured(widget_id: &str, target_id: &str) -> bool {
-    !target_id.trim().is_empty() && social_secret_key(widget_id).is_some_and(has_dpapi_secret)
+    if normalize_social_handle(target_id).is_none() {
+        return false;
+    }
+    match SocialFollowerPlatform::from_widget_id(widget_id) {
+        Some(SocialFollowerPlatform::Twitch | SocialFollowerPlatform::Kick) => true,
+        Some(
+            SocialFollowerPlatform::YouTube
+            | SocialFollowerPlatform::Instagram
+            | SocialFollowerPlatform::X,
+        )
+        | None => social_secret_key(widget_id).is_some_and(has_dpapi_secret),
+    }
 }
 
 /// Formats a follower/subscriber/view count in compact chip form (e.g. `950`, `12.4K`, `1.2M`, `3.4B`).
@@ -406,7 +427,9 @@ pub fn build_youtube_channels_path(channel_input: &str) -> Option<String> {
     if channel.is_empty() || channel.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
-    if let Some(handle) = channel.strip_prefix('@') {
+    // Channel IDs are 24 characters long. Bare usernames work like @handles.
+    if !(channel.starts_with("UC") && channel.len() == 24) {
+        let handle = channel.strip_prefix('@').unwrap_or(channel);
         if handle.is_empty() {
             return None;
         }
@@ -502,9 +525,12 @@ pub fn social_retry_delay(error: SocialError) -> Duration {
             .map_or(SOCIAL_RATE_LIMIT_DEFAULT_SECS, |s| {
                 u64::from(s).clamp(SOCIAL_RATE_LIMIT_MIN_SECS, SOCIAL_RATE_LIMIT_MAX_SECS)
             }),
-        SocialError::Unauthorized | SocialError::NotFound | SocialError::NotConfigured => {
-            SOCIAL_AUTH_ERROR_RETRY_SECS
-        }
+        SocialError::Unauthorized
+        | SocialError::Restricted
+        | SocialError::AccountMismatch
+        | SocialError::NotFound
+        | SocialError::NotConfigured
+        | SocialError::ApiKeyRequired => SOCIAL_AUTH_ERROR_RETRY_SECS,
         SocialError::Network | SocialError::InvalidResponse => SOCIAL_TRANSIENT_RETRY_SECS,
     };
     Duration::from_secs(secs)
@@ -525,7 +551,31 @@ pub fn fetch_youtube_stats(channel_id: &str, api_key: &str) -> Result<YouTubeSta
         None,
     )
     .ok_or(SocialError::Network)?;
-    classify_social_http_response(status, &body, retry_after, parse_youtube_channels_response)
+    classify_youtube_response(status, &body, retry_after)
+}
+
+fn classify_youtube_response(
+    status: u32,
+    body: &str,
+    retry_after: Option<u32>,
+) -> Result<YouTubeStats, SocialError> {
+    if status == 403
+        && let Ok(payload) = serde_json::from_str::<Value>(body)
+    {
+        match payload
+            .pointer("/error/errors/0/reason")
+            .and_then(Value::as_str)
+        {
+            Some("quotaExceeded" | "rateLimitExceeded" | "dailyLimitExceeded") => {
+                return Err(SocialError::RateLimited {
+                    retry_after_secs: retry_after,
+                });
+            }
+            Some("channelForbidden") => return Err(SocialError::Restricted),
+            _ => {}
+        }
+    }
+    classify_social_http_response(status, body, retry_after, parse_youtube_channels_response)
 }
 
 fn prepare_refresh<T>(
@@ -537,20 +587,27 @@ fn prepare_refresh<T>(
 ) -> Option<u64> {
     let trimmed = target_id.trim();
     if trimmed.is_empty() || !has_secret {
+        let expected_err = if trimmed.is_empty() {
+            SocialError::NotConfigured
+        } else {
+            SocialError::ApiKeyRequired
+        };
         if slot.target_id != trimmed
             || slot.data.is_some()
-            || slot.error != Some(SocialError::NotConfigured)
+            || slot.error != Some(expected_err)
+            || slot.had_secret != has_secret
         {
             slot.generation = slot.generation.wrapping_add(1);
             trimmed.clone_into(&mut slot.target_id);
             slot.data = None;
-            slot.error = Some(SocialError::NotConfigured);
+            slot.error = Some(expected_err);
             slot.loading = false;
             slot.retry_at = None;
+            slot.had_secret = has_secret;
         }
         return None;
     }
-    if slot.target_id != trimmed {
+    if slot.target_id != trimmed || !slot.had_secret {
         slot.generation = slot.generation.wrapping_add(1);
         trimmed.clone_into(&mut slot.target_id);
         slot.data = None;
@@ -558,6 +615,7 @@ fn prepare_refresh<T>(
         slot.last_fetch = None;
         slot.retry_at = None;
         slot.loading = false;
+        slot.had_secret = true;
     }
     if slot.loading {
         return None;
@@ -603,7 +661,12 @@ fn apply_refresh_result<T>(
         Err(err) => {
             if matches!(
                 err,
-                SocialError::NotConfigured | SocialError::Unauthorized | SocialError::NotFound
+                SocialError::NotConfigured
+                    | SocialError::ApiKeyRequired
+                    | SocialError::Restricted
+                    | SocialError::AccountMismatch
+                    | SocialError::Unauthorized
+                    | SocialError::NotFound
             ) {
                 slot.data = None;
             }
@@ -640,12 +703,12 @@ pub fn refresh_youtube_with_notify(
     let cache_ref = Arc::clone(cache);
     let mut on_complete = on_complete;
     let notify_cb = on_complete.take();
-    let spawned = std::thread::Builder::new()
-        .name("otb-social-youtube".to_owned())
-        .spawn(move || {
+    let spawned = spawn_named(
+        "otb-social-youtube".to_owned(),
+        Box::new(move || {
             let result = match read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) {
                 Some(key) => fetch_youtube_stats(&target, &key),
-                None => Err(SocialError::NotConfigured),
+                None => Err(SocialError::ApiKeyRequired),
             };
             if let Ok(mut guard) = cache_ref.lock() {
                 if let Ok(ref stats) = result
@@ -659,8 +722,9 @@ pub fn refresh_youtube_with_notify(
             if let Some(cb) = notify_cb {
                 cb();
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned && let Ok(mut guard) = cache.lock() {
         apply_refresh_result(
             &mut guard.youtube,
@@ -675,8 +739,14 @@ pub fn refresh_youtube_with_notify(
 pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String) {
     match widget_id {
         SOCIAL_YOUTUBE_ID => {
+            if normalize_social_handle(target_id).is_none() {
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
+            }
             let Some(key) = read_dpapi_secret(SOCIAL_YOUTUBE_SECRET_KEY) else {
-                return (false, loc::t("SocialStatusConfigure"));
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
             };
             match fetch_youtube_stats(target_id, &key) {
                 Ok(stats) => {
@@ -687,10 +757,48 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
                     };
                     (true, format!("{} · {count}", stats.title))
                 }
-                Err(err) => (false, loc::t(err.status_key())),
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
             }
         }
-        _ => (false, loc::t("SocialStatusUnavailable")),
+        SOCIAL_X_ID => {
+            if normalize_social_handle(target_id).is_none() {
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
+            }
+            let Some(token) = read_dpapi_secret(SOCIAL_X_SECRET_KEY) else {
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
+            };
+            match fetch_social_x_followers(target_id, &token) {
+                Ok(stats) => {
+                    let count =
+                        format_social_compact_count_for_locale(stats.followers, loc::language());
+                    (true, format!("{} · {count}", stats.handle))
+                }
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
+            }
+        }
+        SOCIAL_INSTAGRAM_ID => {
+            if normalize_social_handle(target_id).is_none() {
+                return (false, loc::t(loc::Key::SocialStatusConfigure).to_owned());
+            }
+            let Some(token) = read_dpapi_secret(SOCIAL_INSTAGRAM_SECRET_KEY) else {
+                return (
+                    false,
+                    loc::t(loc::Key::SocialStatusApiKeyRequired).to_owned(),
+                );
+            };
+            match fetch_social_instagram_followers(target_id, &token) {
+                Ok(stats) => {
+                    let count =
+                        format_social_compact_count_for_locale(stats.followers, loc::language());
+                    (true, format!("{} · {count}", stats.handle))
+                }
+                Err(err) => (false, loc::t(err.status_key()).to_owned()),
+            }
+        }
+        _ => (false, loc::t(loc::Key::SocialStatusUnavailable).to_owned()),
     }
 }
 
@@ -698,11 +806,15 @@ pub fn test_social_connection(widget_id: &str, target_id: &str) -> (bool, String
 pub fn parse_x_user_metrics_response(body: &str) -> Result<SocialFollowerStats, SocialError> {
     let root: Value = serde_json::from_str(body).map_err(|_| SocialError::InvalidResponse)?;
     let Some(data) = root.get("data").and_then(Value::as_object) else {
-        return Err(if root.get("errors").is_some() {
-            SocialError::NotFound
-        } else {
-            SocialError::InvalidResponse
-        });
+        return Err(
+            match root.pointer("/errors/0/type").and_then(Value::as_str) {
+                Some(kind) if kind.ends_with("/not-authorized-for-resource") => {
+                    SocialError::Restricted
+                }
+                Some(kind) if kind.ends_with("/resource-not-found") => SocialError::NotFound,
+                _ => SocialError::InvalidResponse,
+            },
+        );
     };
     let username = data
         .get("username")
@@ -736,7 +848,7 @@ pub fn parse_x_user_metrics_response(body: &str) -> Result<SocialFollowerStats, 
 /// Parses an Instagram Graph API user profile payload (`followers_count`, `follows_count`, `username`).
 pub fn parse_instagram_metrics_response(
     body: &str,
-    fallback_handle: &str,
+    expected_handle: &str,
 ) -> Result<SocialFollowerStats, SocialError> {
     let root: Value = serde_json::from_str(body).map_err(|_| SocialError::InvalidResponse)?;
     if root.get("error").is_some() {
@@ -747,7 +859,11 @@ pub fn parse_instagram_metrics_response(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_handle);
+        .ok_or(SocialError::InvalidResponse)?;
+    // Instagram /me always describes the account that issued the token.
+    if !username.eq_ignore_ascii_case(expected_handle.trim_start_matches('@')) {
+        return Err(SocialError::AccountMismatch);
+    }
     let display_name = root
         .get("name")
         .and_then(Value::as_str)
@@ -770,6 +886,18 @@ pub fn parse_instagram_metrics_response(
 fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, SocialError> {
     let login = crate::telemetry::twitch::normalize_twitch_channel(handle)
         .ok_or(SocialError::NotConfigured)?;
+    // The Twitch widget polls the same login; reuse its last follower count when fresh.
+    if let Some((followers, display_name)) =
+        crate::telemetry::twitch::cached_twitch_followers(&login, Instant::now())
+    {
+        return Ok(SocialFollowerStats {
+            handle: format_social_handle(&login),
+            display_name,
+            followers,
+            following: None,
+            delta_24h: None,
+        });
+    }
     let body_req = crate::telemetry::twitch::build_twitch_gql_body(std::slice::from_ref(&login));
     let (status, body, retry_after) = winhttp_json(
         "POST",
@@ -790,6 +918,7 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
             return Err(SocialError::NotFound);
         };
         let followers = ch.followers.ok_or(SocialError::InvalidResponse)?;
+        crate::telemetry::twitch::publish_twitch_followers(std::slice::from_ref(&ch));
         Ok(SocialFollowerStats {
             handle: format_social_handle(&ch.login),
             display_name: ch.display_name,
@@ -803,6 +932,21 @@ fn fetch_social_twitch_followers(handle: &str) -> Result<SocialFollowerStats, So
 fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, SocialError> {
     let slug =
         crate::telemetry::kick::normalize_kick_channel(handle).ok_or(SocialError::NotConfigured)?;
+    // The Kick widget polls the same slug; reuse its last channel state when fresh.
+    if let Some(channel) = crate::telemetry::kick::cached_kick_channel(
+        &slug,
+        Instant::now(),
+        Duration::from_secs(crate::telemetry::kick::KICK_POLL_SECS),
+    ) && let Some(followers) = channel.followers
+    {
+        return Ok(SocialFollowerStats {
+            handle: format_social_handle(&channel.slug),
+            display_name: channel.display_name,
+            followers,
+            following: None,
+            delta_24h: None,
+        });
+    }
     let path = format!("/api/v2/channels/{}", percent_encode_query(&slug));
     let (status, body, retry_after) = winhttp_json(
         "GET",
@@ -817,6 +961,7 @@ fn fetch_social_kick_followers(handle: &str) -> Result<SocialFollowerStats, Soci
             return Err(SocialError::NotFound);
         };
         let followers = ch.followers.ok_or(SocialError::InvalidResponse)?;
+        crate::telemetry::kick::publish_kick_channels(std::slice::from_ref(&ch));
         Ok(SocialFollowerStats {
             handle: format_social_handle(&ch.slug),
             display_name: ch.display_name,
@@ -936,21 +1081,21 @@ pub fn refresh_social_follower(
     let target = handle.trim().to_owned();
     let cache_ref = Arc::clone(cache);
     let thread_name = format!("otb-{}", platform.widget_id());
-    let spawned = std::thread::Builder::new()
-        .name(thread_name)
-        .spawn(move || {
+    let spawned = spawn_named(
+        thread_name,
+        Box::new(move || {
             let result = match platform {
                 SocialFollowerPlatform::Twitch => fetch_social_twitch_followers(&target),
                 SocialFollowerPlatform::Kick => fetch_social_kick_followers(&target),
                 SocialFollowerPlatform::Instagram => {
                     match read_dpapi_secret(SOCIAL_INSTAGRAM_SECRET_KEY) {
                         Some(tok) => fetch_social_instagram_followers(&target, &tok),
-                        None => Err(SocialError::NotConfigured),
+                        None => Err(SocialError::ApiKeyRequired),
                     }
                 }
                 SocialFollowerPlatform::X => match read_dpapi_secret(SOCIAL_X_SECRET_KEY) {
                     Some(tok) => fetch_social_x_followers(&target, &tok),
-                    None => Err(SocialError::NotConfigured),
+                    None => Err(SocialError::ApiKeyRequired),
                 },
                 SocialFollowerPlatform::YouTube => Err(SocialError::NotConfigured),
             };
@@ -964,8 +1109,9 @@ pub fn refresh_social_follower(
                 };
                 apply_follower_result(slot, generation, result, Instant::now());
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned && let Ok(mut guard) = cache.lock() {
         let slot = match platform {
             SocialFollowerPlatform::Twitch => &mut guard.twitch,

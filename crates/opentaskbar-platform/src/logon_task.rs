@@ -14,7 +14,8 @@ use std::time::Duration;
 use opentaskbar_core::log;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
-    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
+    ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+    TASK_RUNLEVEL_LUA, TaskScheduler,
 };
 use windows::core::{BSTR, HRESULT, Interface};
 
@@ -61,6 +62,12 @@ const ERROR_FILE_NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
 /// never becomes ready the process exits and the Run key starts it later.
 const EXPLORER_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const EXPLORER_WAIT_ATTEMPTS: u32 = 1_200; // 120 s
+/// Additional bounded wait for the taskbar's core content after the window is
+/// responsive. Explorer creates its taskbar window before it finishes building
+/// the taskbar, and starting the dock's shell interception in that window can
+/// disturb the shell's own startup. Fail-open: after this budget the dock
+/// starts anyway, exactly as before.
+const SHELL_CONTENT_WAIT_ATTEMPTS: u32 = 300; // 30 s
 
 pub(crate) fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -238,6 +245,22 @@ pub(crate) fn register_task_xml(
     }
 }
 
+/// Preserve a run level explicitly configured in Task Scheduler. In
+/// particular, never copy it onto a replacement executable from HKCU.
+fn can_refresh(folder: &ITaskFolder, name: &str) -> windows::core::Result<bool> {
+    // SAFETY: the calling thread holds a COM apartment. The returned
+    // interfaces own their references and the run level is a local out value.
+    unsafe {
+        let task = match folder.GetTask(&BSTR::from(name)) {
+            Err(error) if error.code().0 == ERROR_FILE_NOT_FOUND => return Ok(true),
+            result => result?,
+        };
+        let mut level = TASK_RUNLEVEL_LUA;
+        task.Definition()?.Principal()?.RunLevel(&raw mut level)?;
+        Ok(level == TASK_RUNLEVEL_LUA)
+    }
+}
+
 /// Creates or updates the logon task for `executable`. Failures are logged:
 /// the Run key remains a working (slower) startup path.
 pub fn register(executable: &str) {
@@ -254,7 +277,13 @@ pub fn register(executable: &str) {
         log::warn("Logon task not registered: COM initialization failed.");
         return;
     };
-    let result = root_folder().and_then(|folder| register_task_xml(&folder, &task_name(), &xml));
+    let name = task_name();
+    let result = root_folder().and_then(|folder| {
+        if can_refresh(&folder, &name)? {
+            register_task_xml(&folder, &name, &xml)?;
+        }
+        Ok(())
+    });
     if let Err(error) = result {
         log::warn(format!("Logon task registration failed: {error}"));
     }
@@ -344,10 +373,30 @@ pub fn should_continue_logon_launch() -> bool {
         EXPLORER_WAIT_ATTEMPTS,
         || thread::sleep(EXPLORER_POLL_INTERVAL),
     );
+    log::startup_mark("LogonWaitBasic", &[("ready", ready.to_string())]);
     if !ready {
         log::warn("Logon task launch skipped: Explorer's taskbar did not become ready.");
+        return false;
     }
-    ready
+    // The window exists and answers; its content may still be under
+    // construction. Wait a bounded extra time so the dock does not start
+    // intercepting shell windows mid-initialization. Fail-open: the dock
+    // starting late is worse than starting during a slow shell startup.
+    let initialized = wait_until(
+        opentaskbar_shell::native_tray::is_shell_initialized,
+        SHELL_CONTENT_WAIT_ATTEMPTS,
+        || thread::sleep(EXPLORER_POLL_INTERVAL),
+    );
+    log::startup_mark(
+        "LogonWaitContent",
+        &[("initialized", initialized.to_string())],
+    );
+    if !initialized {
+        log::warn(
+            "Logon task launch: Explorer's taskbar content did not initialize within the bounded wait; continuing.",
+        );
+    }
+    true
 }
 
 #[cfg(test)]

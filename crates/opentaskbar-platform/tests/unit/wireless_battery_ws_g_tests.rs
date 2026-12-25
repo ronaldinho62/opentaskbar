@@ -1,6 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::decimal_bitwise_operands)]
 use super::*;
 
@@ -111,9 +109,15 @@ fn asus_rog_queries_follow_the_device_connection() {
         asus_rog_query(0x1ACE, &omni.replace("col03", "col01")),
         None
     );
-    // A cabled keyboard or mouse is charging, so it gets no tile.
-    assert_eq!(asus_rog_query(0x1B3F, ""), None);
-    assert_eq!(asus_rog_query(0x1B67, ""), None);
+    // Bug A4: cabled wireless ROG keyboards and mice are unblocked so charging is reported.
+    assert_eq!(
+        asus_rog_query(0x1B3F, ""),
+        Some(AsusRogQuery::Keyboard { report_id: 0 })
+    );
+    assert_eq!(
+        asus_rog_query(0x1B67, ""),
+        Some(AsusRogQuery::Mouse { report_id: 0 })
+    );
     assert_eq!(
         asus_rog_query(0x1A85, ""),
         Some(AsusRogQuery::Keyboard { report_id: 0 })
@@ -181,14 +185,17 @@ fn corsair_bragi_and_legacy() {
     status[3] = 2;
     assert_eq!(parse_corsair_bragi_charging(&status), Some(false));
     let mut legacy = vec![0u8; 64];
-    legacy[0] = 0xC9;
-    legacy[1] = 0x64;
+    legacy[0] = 0x64;
+    legacy[1] = 0x00;
     legacy[2] = 0x80 | 78; // bit 7 = mic boom flag, not battery
+    legacy[3] = 0xB1; // linked status byte
     legacy[4] = 0x01;
     let r = parse_corsair_legacy(&legacy, "corsair", "Void Elite").unwrap();
     assert_eq!(r.level, 78);
     assert!(!r.charging);
     assert!(is_corsair_interface(&desc(0x1B1C, 1, 0xFF42, 64)));
+    assert!(is_corsair_interface(&desc(0x1B1C, 0x0A55, 0xFFC5, 5)));
+    assert!(!is_corsair_interface(&desc(0x1B1C, 0x0A55, 0xFFC2, 64)));
 }
 
 #[test]
@@ -256,10 +263,10 @@ fn gamepad_vendor_reports() {
     let charged = parse_dualsense(&ds, "ds", "DualSense").unwrap();
     assert_eq!(charged.level, 100);
     assert!(charged.charging);
-    ds[53] = 0x23; // full state overrides the step
+    ds[53] = 0x23; // full state overrides the step and stays charging (PS1)
     let full = parse_dualsense(&ds, "ds", "DualSense").unwrap();
     assert_eq!(full.level, 100);
-    assert!(!full.charging);
+    assert!(full.charging);
     ds[53] = 0xA0; // voltage error state
     assert!(parse_dualsense(&ds, "ds", "DualSense").is_none());
     // A zero-padded buffer (BT simple 0x01 report) is not "5%" / "0%".
@@ -279,22 +286,29 @@ fn gamepad_vendor_reports() {
     let r = parse_dualshock4(&ds4, "ds4", "DualShock 4").unwrap();
     assert_eq!(r.level, 100);
     assert!(r.charging);
-    ds4[30] = 0x1B; // cable + full
+    ds4[30] = 0x1B; // cable + full -> 100% charging (PS1)
     let r = parse_dualshock4(&ds4, "ds4", "DualShock 4").unwrap();
     assert_eq!(r.level, 100);
-    assert!(!r.charging);
-    ds4[30] = 0x03; // battery, step 3 -> 35%
-    assert_eq!(parse_dualshock4(&ds4, "ds4", "DS4").unwrap().level, 35);
+    assert!(r.charging);
+    // Direct USB DS4 without cable bit is rejected (spoofed dongle guard); 0BA0 adapter accepts it.
+    ds4[30] = 0x03;
+    assert!(parse_dualshock4(&ds4, "ds4", "DS4").is_none());
+    assert_eq!(
+        parse_dualshock4_for_pid(DS4_DONGLE_PID, &ds4, "ds4", "DS4")
+            .unwrap()
+            .level,
+        35
+    );
 
     let mut sw = vec![0u8; 13];
     sw[0] = 0x30;
     sw[1] = 0x81;
-    sw[2] = 0x70; // charging (0x10) + state 3 (medium)
+    sw[2] = 0x70; // charging (0x10) + state 3 -> 75% (NT1 0/25/50/75/100 scale)
     let r = parse_switch_pro(&sw, "sw", "Switch Pro").unwrap();
-    assert_eq!(r.level, 60);
+    assert_eq!(r.level, 75);
     assert!(r.charging);
-    sw[2] = 0x20; // state 1 = critical
-    assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 10);
+    sw[2] = 0x20; // state 1 -> 25%
+    assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 25);
     sw[2] = 0x00; // state 0 = empty, preserved as 0%
     assert_eq!(parse_switch_pro(&sw, "sw", "Switch Pro").unwrap().level, 0);
     sw[2] = 0xA0; // state 5 = reserved
@@ -898,21 +912,27 @@ fn steelseries_nova7_direct_vs_discrete_and_nova5_offsets() {
 
     let mut frame = vec![0u8; 65];
     frame[1] = 0xB0;
-    frame[2] = 0x03; // connected
-    frame[3] = 2; // discrete step 2 of 4
-    frame[4] = 0x00;
+    frame[2] = 0x00; // r[1] == 0x00 must NOT be rejected
+    frame[3] = 2; // discrete step 2 of 4 -> 50%
+    frame[4] = 0x03; // r[3] == 0x03 discharging (online)
     let discrete = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 discrete");
     assert!((discrete.level - 0.5).abs() < f32::EPSILON);
     assert!(discrete.connected && !discrete.charging);
+    // Gen 1 firmware reporting >4 in r[2] uses direct percent (5..=100%).
     frame[3] = 42;
-    assert!(
-        ss_parse(SsProtocol::Nova7, &frame).is_none(),
-        "42 is not a 0..4 step"
-    );
+    let direct_gen1 = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 direct % > 4");
+    assert!((direct_gen1.level - 0.42).abs() < 1e-6);
     let direct = ss_parse(SsProtocol::NovaDirect, &frame).expect("Gen 2 direct %");
     assert!((direct.level - 0.42).abs() < 1e-6);
-    frame[2] = 0x01;
+    // r[3] == 0x00 is offline on Nova 7 / Gen 2.
+    frame[4] = 0x00;
     assert!(!ss_parse(SsProtocol::NovaDirect, &frame).unwrap().connected);
+    // r[3] == 0x02 is charging on Nova 7 (spec vector: B0 00 03 02 00 00 00 -> 75% charging).
+    frame[3] = 3;
+    frame[4] = 0x02;
+    let chg = ss_parse(SsProtocol::Nova7, &frame).expect("Nova 7 charging r[3]==02");
+    assert!((chg.level - 0.75).abs() < f32::EPSILON);
+    assert!(chg.connected && chg.charging);
 
     let mut arctis7p = vec![0u8; 65];
     arctis7p[1] = 0xB0;
@@ -955,9 +975,14 @@ fn steelseries_nova7_direct_vs_discrete_and_nova5_offsets() {
     assert!(parsed.connected && parsed.charging);
     arctis9[2] = 0x00; // offline
     assert!(!ss_parse(SsProtocol::Arctis9, &arctis9).unwrap().connected);
+    // Raw values outside 0x64..=0x9A clamp into 0..=100% instead of being rejected.
     arctis9[2] = 0x01;
     arctis9[4] = 0x50;
-    assert!(ss_parse(SsProtocol::Arctis9, &arctis9).is_none());
+    let low = ss_parse(SsProtocol::Arctis9, &arctis9).expect("Arctis 9 clamps below 0x64");
+    assert!((low.level - 0.0).abs() < f32::EPSILON);
+    arctis9[4] = 0xA0;
+    let high = ss_parse(SsProtocol::Arctis9, &arctis9).expect("Arctis 9 clamps above 0x9A");
+    assert!((high.level - 1.0).abs() < f32::EPSILON);
     arctis9[1] = 0x00; // missing 0xAA header must be rejected
     arctis9[4] = 0x9A;
     assert!(ss_parse(SsProtocol::Arctis9, &arctis9).is_none());
@@ -1107,4 +1132,197 @@ fn asus_omni_tiles_take_the_paired_model_names() {
     reply[1] = 0xFF;
     assert_eq!(parse_asus_omni_pair_list(&reply), Vec::<u16>::new());
     assert_eq!(parse_asus_omni_pair_list(&[1, 0xA0]), Vec::<u16>::new());
+}
+
+#[test]
+fn ble_service_instance_and_aep_address_and_vid_pid_parsing() {
+    // BLE Battery Service child node: extracts the remote MAC after `}`, never the base UUID tail.
+    let ble_svc = r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}_DEV_VID&0236A7_PID&A856_REV&0001_AABBCCDDEEFF\8&1234567&0&0010";
+    assert_eq!(bt_address_from_instance(ble_svc), Some(0xAABB_CCDDEEFF));
+    assert_eq!(parse_vid_pid_from_instance(ble_svc), Some((0x36A7, 0xA856)));
+
+    // Service GUID alone with no MAC must never extract `00805F9B34FB`.
+    let guid_only = r"BTHLEDEVICE\{0000180F-0000-1000-8000-00805F9B34FB}\8&1234567&0&0010";
+    assert_eq!(bt_address_from_instance(guid_only), None);
+
+    // Association Endpoint ids and colon/hyphen MAC strings.
+    assert_eq!(
+        bt_address_from_instance("BluetoothLE#BluetoothLE001122334455-aa:bb:cc:dd:ee:ff"),
+        Some(0xAABB_CCDDEEFF)
+    );
+    assert_eq!(
+        bt_address_from_instance("Bluetooth#Bluetooth001122334455-11:22:33:44:55:66"),
+        Some(0x1122_3344_5566)
+    );
+    assert_eq!(
+        parse_bt_address_str("aa:bb:cc:dd:ee:ff"),
+        Some(0xAABB_CCDDEEFF)
+    );
+    assert_eq!(
+        parse_bt_address_str("11-22-33-44-55-66"),
+        Some(0x1122_3344_5566)
+    );
+    assert_eq!(parse_bt_address_str("00:00:00:00:00:00"), None);
+    assert_eq!(parse_bt_address_str("not-a-mac"), None);
+
+    // Standard HID instance id VID/PID extraction.
+    assert_eq!(
+        parse_vid_pid_from_instance(r"HID\VID_36A7&PID_A856&MI_01\8&1234&0&0000"),
+        Some((0x36A7, 0xA856))
+    );
+    assert!(is_bluetooth_instance(
+        r"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&0236A7_PID&A856\8&1&0"
+    ));
+}
+
+#[test]
+fn hid_container_metadata_resolves_sibling_mouse_usage_for_ble_device() {
+    let cid = "11112222-3333-4444-5555-666677778888";
+    let mouse_col = HidDevice {
+        path: r"\\?\hid#mouse".to_owned(),
+        vid: 0x36A7,
+        pid: 0xA856,
+        usage_page: 0x0001,
+        usage: 0x0002,
+        input_len: 8,
+        output_len: 0,
+        feature_len: 0,
+        product: "Wireless Pointer".to_owned(),
+        serial: String::new(),
+        container: cid.to_owned(),
+        battery_caps: Vec::new(),
+    };
+    let vendor_col = HidDevice {
+        path: r"\\?\hid#vendor".to_owned(),
+        vid: 0x36A7,
+        pid: 0xA856,
+        usage_page: 0xFF00,
+        usage: 0x0001,
+        input_len: 64,
+        output_len: 64,
+        feature_len: 64,
+        product: "Wireless Pointer".to_owned(),
+        serial: String::new(),
+        container: cid.to_owned(),
+        battery_caps: Vec::new(),
+    };
+    let meta = hid_container_metadata(&[vendor_col, mouse_col]);
+    let entry = meta.get(cid).expect("container metadata indexed");
+    assert_eq!(entry.usage, Some((0x0001, 0x0002)));
+    assert_eq!(entry.kind, Some(WirelessDeviceKind::Mouse));
+    assert_eq!((entry.vid, entry.pid), (0x36A7, 0xA856));
+}
+
+#[test]
+fn vendor_ids_without_protocol_evidence_are_never_queried() {
+    // Each held ID sits next to a listed sibling, which has to stay supported.
+    for (held, listed) in [(0x185C, 0x185A), (0x1874, 0x185E)] {
+        assert_eq!(ss_protocol_for_pid(held), None, "{held:04X}");
+        assert_eq!(ss_protocol_for_pid(listed), Some(SsProtocol::Mouse));
+    }
+    for pid in [0x00EC, 0x01E8] {
+        assert!(!cherry::is_cherry_supported_pid(pid), "{pid:04X}");
+    }
+    assert!(cherry::is_cherry_supported_pid(0x00EA));
+    for pid in [0xE40B, 0xE453, 0xE543] {
+        assert!(!sonix::is_sonix_pid(0x342D, pid), "{pid:04X}");
+    }
+    assert!(sonix::is_sonix_pid(0x342D, 0xE407));
+    assert!(audeze_audio_profile(0x3329, 0x4BA8).is_none());
+    assert!(audeze_audio_profile(0x3329, 0x4BA9).is_some());
+    assert!(!is_razer_audio_pid(0x101E));
+    assert!(is_razer_audio_pid(0x101B));
+}
+
+#[test]
+fn steelseries_second_generation_mouse_reports_percent() {
+    let device = |pid| HidDevice {
+        path: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_03#1"),
+        vid: 0x1038,
+        pid,
+        usage_page: 0xFFC0,
+        usage: 1,
+        input_len: 65,
+        output_len: 65,
+        feature_len: 513,
+        product: String::new(),
+        serial: String::new(),
+        container: String::new(),
+        battery_caps: Vec::new(),
+    };
+    let protocol = SsProtocol::MouseDirectRx;
+    assert_eq!(ss_collection_match(&device(0x1890)), Ok(protocol));
+    assert_eq!(ss_build_request(protocol, 65, false)[..3], [0, 0xD2, 0]);
+
+    let read = |payload: [u8; 4]| {
+        let mut raw = [0u8; 65];
+        raw[1..5].copy_from_slice(&payload);
+        ss_parse(protocol, &raw).map(|p| ((p.level * 100.0).round() as i32, p.charging))
+    };
+    assert_eq!(read([0xD2, 0, 0x61, 0]), Some((97, false)));
+    assert_eq!(read([0xD2, 0, 0x02, 0]), Some((2, false)));
+    assert_eq!(read([0xD2, 1, 0x32, 0]), Some((50, true)));
+    assert_eq!(read([0xD2, 2, 0x64, 0]), Some((100, true)));
+    // No level yet, asleep, unknown state, the cable's echo and an impossible level.
+    for bad in [
+        [0xD2, 0, 0xFF, 0],
+        [0x40, 0xFF, 0, 0],
+        [0xD2, 3, 0x32, 0],
+        [0x92, 1, 0x32, 0],
+        [0xD2, 0, 0, 0],
+        [0xD2, 0, 101, 0],
+    ] {
+        assert_eq!(read(bad), None);
+    }
+}
+
+#[test]
+fn steelseries_step_mice_use_their_own_command_and_scale() {
+    let device = |pid, interface: u8| HidDevice {
+        path: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_{interface:02}#1"),
+        vid: 0x1038,
+        pid,
+        usage_page: 0xFFC0,
+        usage: 1,
+        input_len: 65,
+        output_len: 65,
+        feature_len: 0,
+        product: String::new(),
+        serial: String::new(),
+        container: String::new(),
+        battery_caps: Vec::new(),
+    };
+    for (pid, protocol, command) in [
+        (0x1840, SsProtocol::MouseStepRx, 0xD2),
+        (0x1878, SsProtocol::MouseStepRx, 0xD2),
+        (0x187A, SsProtocol::MouseStepCable, 0x92),
+    ] {
+        assert_eq!(ss_collection_match(&device(pid, 3)), Ok(protocol));
+        assert_eq!(ss_collection_match(&device(pid, 0)), Err("interface"));
+        let mut other = device(pid, 3);
+        other.usage_page = 0xFF00;
+        assert_eq!(ss_collection_match(&other), Err("usage_page_or_usage"));
+
+        assert!(ss_uses_report_id_zero(protocol));
+        let request = ss_build_request(protocol, 65, false);
+        assert_eq!(request[..3], [0x00, command, 0x00]);
+
+        let read = |echo, value| {
+            let mut raw = [0u8; 65];
+            raw[1..3].copy_from_slice(&[echo, value]);
+            ss_parse(protocol, &raw).map(|p| ((p.level * 100.0).round() as i32, p.charging))
+        };
+        assert_eq!(read(command, 21), Some((100, false)));
+        assert_eq!(read(command, 4), Some((15, false)));
+        assert_eq!(read(command, 0x80 | 11), Some((50, true)));
+        // No data, out of range, and the constant sent for a switched-off mouse.
+        for value in [0, 22, 100, 0x7F, 0xFF] {
+            assert_eq!(read(command, value), None);
+        }
+        // The other link's echo is not an answer to this request.
+        assert_eq!(read(command ^ 0x40, 21), None);
+    }
+    // Models that were supported before keep their reader.
+    let old = ss_parse(SsProtocol::Mouse, &[0xD2, 75, 0]).expect("percent reply");
+    assert_eq!((old.level * 100.0).round() as i32, 75);
 }

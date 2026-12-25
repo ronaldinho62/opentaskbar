@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::fn_params_excessive_bools
@@ -20,6 +19,12 @@ pub(crate) enum ContentItem {
     Tray,
 }
 
+/// The tray group moves only when it is the dragged item. It stays in place
+/// while apps, stacks, or widgets are reordered around it.
+pub(crate) fn can_reorder_content_item(source: ContentItem, candidate: ContentItem) -> bool {
+    source == ContentItem::Tray || candidate != ContentItem::Tray
+}
+
 pub(crate) const KEYBOARD_FOCUS_MARGIN_DIPS: f32 = 2.0;
 pub(crate) const KEYBOARD_FOCUS_STROKE_DIPS: f32 = 2.0;
 
@@ -30,14 +35,17 @@ pub(crate) const TRAY_GROUP_TOKEN: &str = "tray-group";
 /// Whether the saved order leaves the background-apps group behind every
 /// visible widget, in its classic trailing place. Mirrors `resolve_content_order`:
 /// an unlisted group goes last, and unlisted widgets join before the group.
-pub(crate) fn tray_group_trails(saved: &[String], widget_tokens: &[String]) -> bool {
+pub(crate) fn tray_group_trails<'a>(
+    saved: &[String],
+    widget_tokens: impl IntoIterator<Item = &'a String>,
+) -> bool {
     let Some(tray) = saved
         .iter()
         .position(|token| token.trim().eq_ignore_ascii_case(TRAY_GROUP_TOKEN))
     else {
         return true;
     };
-    widget_tokens.iter().all(|widget| {
+    widget_tokens.into_iter().all(|widget| {
         saved
             .iter()
             .position(|token| content_token_matches(token, widget))
@@ -54,6 +62,21 @@ pub(crate) struct ContentCell {
 }
 
 impl ContentCell {
+    pub(crate) fn center(&self) -> f32 {
+        let (start, end) = self.axis.main_span(self.rect);
+        (start + end) * 0.5
+    }
+}
+
+/// Geometry-only cell used on hot per-frame paths so layout never clones token strings.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlacedCell {
+    pub(crate) item: ContentItem,
+    pub(crate) rect: crate::dock::DipRect,
+    pub(crate) axis: DockAxis,
+}
+
+impl PlacedCell {
     pub(crate) fn center(&self) -> f32 {
         let (start, end) = self.axis.main_span(self.rect);
         (start + end) * 0.5
@@ -99,7 +122,7 @@ fn order_aumid(token: &str) -> Option<&str> {
 pub(crate) fn content_token_matches(a: &str, b: &str) -> bool {
     let a = a.trim();
     let b = b.trim();
-    if a.eq_ignore_ascii_case(b) {
+    if opentaskbar_platform::pins::eq_ignore_unicode_case(a, b) {
         return true;
     }
     if let Some((a, b)) = token_payload(a, "widget:").zip(token_payload(b, "widget:")) {
@@ -118,7 +141,8 @@ pub(crate) fn content_token_matches(a: &str, b: &str) -> bool {
 }
 
 fn exe_order_paths_match(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || version_neutral_exe_path(a) == version_neutral_exe_path(b)
+    opentaskbar_platform::pins::eq_ignore_unicode_case(a, b)
+        || version_neutral_exe_path(a) == version_neutral_exe_path(b)
 }
 
 /// Lower-cased executable path with versioned install folders reduced to their
@@ -127,7 +151,7 @@ fn exe_order_paths_match(a: &str, b: &str) -> bool {
 /// and the saved dock order must still recognize the same app afterwards. Only
 /// folders change: the executable file name always has to match.
 fn version_neutral_exe_path(path: &str) -> String {
-    let path = path.trim().to_ascii_lowercase().replace('/', "\\");
+    let path = path.trim().to_lowercase().replace('/', "\\");
     let Some((folders, file)) = path.rsplit_once('\\') else {
         return path;
     };
@@ -208,7 +232,8 @@ fn resolve_content_order(cells: Vec<ContentCell>, saved: &[String]) -> Vec<Conte
 
 /// Preserve the available extent, spacing and reserved Start position while
 /// resolving the one shared order used by rendering, input and magnification.
-pub(crate) fn ordered_content_cells(
+#[cfg(test)]
+pub(crate) fn baseline_content_cells(
     mut cells: Vec<ContentCell>,
     saved: &[String],
 ) -> Vec<ContentCell> {
@@ -239,6 +264,156 @@ pub(crate) fn ordered_content_cells(
     cells
 }
 
+/// Only identity and saved order determine the permutation. Keep geometry live:
+/// widths, gaps and even the main axis can change between two frames.
+#[derive(Default)]
+pub(crate) struct ContentOrderCache {
+    natural: Vec<(ContentItem, String)>,
+    saved: Vec<String>,
+    swaps: Vec<(usize, usize)>,
+    gaps: Vec<f32>,
+}
+
+impl ContentOrderCache {
+    pub(crate) fn place(&mut self, cells: &mut [ContentCell], saved: &[String]) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        if self.saved != saved
+            || !self
+                .natural
+                .iter()
+                .map(|(item, token)| (*item, token))
+                .eq(cells.iter().map(|cell| (cell.item, &cell.token)))
+        {
+            self.rebuild(cells, saved);
+        }
+        let axis = cells[0].axis;
+        let mut cursor = axis.main_span(cells[0].rect).0;
+        self.gaps.clear();
+        self.gaps.extend(
+            cells
+                .windows(2)
+                .map(|pair| axis.main_span(pair[1].rect).0 - axis.main_span(pair[0].rect).1),
+        );
+        for &(a, b) in &self.swaps {
+            cells.swap(a, b);
+        }
+        for (index, cell) in cells.iter_mut().enumerate() {
+            let (main_start, main_end) = axis.main_span(cell.rect);
+            let (cross_start, cross_end) = axis.cross_span(cell.rect);
+            let main_size = main_end - main_start;
+            cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
+            cursor += main_size + self.gaps.get(index).copied().unwrap_or(0.0);
+        }
+    }
+
+    /// Reorders `cells` in place using borrowed tokens so cache hits do zero
+    /// `String` allocations.
+    #[cfg(test)]
+    pub(crate) fn place_placed(
+        &mut self,
+        cells: &mut [PlacedCell],
+        tokens: &[&str],
+        saved: &[String],
+    ) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        self.place_by_token(cells, saved, |i, _| tokens[i]);
+    }
+
+    pub(crate) fn place_by_token<'a>(
+        &mut self,
+        cells: &mut [PlacedCell],
+        saved: &[String],
+        token_for: impl Fn(usize, ContentItem) -> &'a str,
+    ) {
+        if cells.len() < 2 || saved.is_empty() {
+            return;
+        }
+        let tokens = cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| token_for(i, cell.item));
+        if self.saved != saved
+            || !self
+                .natural
+                .iter()
+                .map(|(item, token)| (*item, token.as_str()))
+                .eq(cells.iter().map(|cell| cell.item).zip(tokens.clone()))
+        {
+            let owned: Vec<ContentCell> = cells
+                .iter()
+                .zip(tokens)
+                .map(|(cell, token)| ContentCell {
+                    item: cell.item,
+                    token: token.to_owned(),
+                    rect: cell.rect,
+                    axis: cell.axis,
+                })
+                .collect();
+            self.rebuild(&owned, saved);
+        }
+        let axis = cells[0].axis;
+        let mut cursor = axis.main_span(cells[0].rect).0;
+        self.gaps.clear();
+        self.gaps.extend(
+            cells
+                .windows(2)
+                .map(|pair| axis.main_span(pair[1].rect).0 - axis.main_span(pair[0].rect).1),
+        );
+        for &(a, b) in &self.swaps {
+            cells.swap(a, b);
+        }
+        for (index, cell) in cells.iter_mut().enumerate() {
+            let (main_start, main_end) = axis.main_span(cell.rect);
+            let (cross_start, cross_end) = axis.cross_span(cell.rect);
+            let main_size = main_end - main_start;
+            cell.rect = axis.rect(cursor, cross_start, cursor + main_size, cross_end);
+            cursor += main_size + self.gaps.get(index).copied().unwrap_or(0.0);
+        }
+    }
+
+    fn rebuild(&mut self, cells: &[ContentCell], saved: &[String]) {
+        saved.clone_into(&mut self.saved);
+        self.natural = cells
+            .iter()
+            .map(|cell| (cell.item, cell.token.clone()))
+            .collect();
+        self.swaps.clear();
+        let mut items: Vec<_> = cells.iter().map(|cell| cell.item).collect();
+        let mut ordered = cells.to_vec();
+        let start = ordered
+            .iter()
+            .position(|cell| cell.item == ContentItem::Start)
+            .map(|index| (index, ordered.remove(index)));
+        ordered = resolve_content_order(ordered, saved);
+        if let Some((index, cell)) = start {
+            ordered.insert(index, cell);
+        }
+        // Indices distinguish multiple instances with identical persisted tokens.
+        for (i, cell) in ordered.iter().enumerate() {
+            if items[i] != cell.item
+                && let Some(offset) = items[i + 1..].iter().position(|item| *item == cell.item)
+            {
+                let j = i + 1 + offset;
+                items.swap(i, j);
+                self.swaps.push((i, j));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn ordered_content_cells(
+    mut cells: Vec<ContentCell>,
+    saved: &[String],
+) -> Vec<ContentCell> {
+    ContentOrderCache::default().place(&mut cells, saved);
+    cells
+}
+
 /// Canonicalize visible aliases before applying the existing hidden-item-preserving
 /// move policy. A no-op insertion also records newly visible items at their
 /// resolved positions, e.g. before a pin changes its identity.
@@ -261,6 +436,25 @@ pub(crate) fn move_content_token(
     move_visible_item(&saved, visible, moved, insertion)
 }
 
+/// Reorders content around a trailing tray group without moving the tray
+/// token out of its trailing position.
+pub(crate) fn move_content_token_before_trailing_tray(
+    saved: &[String],
+    visible: &[String],
+    moved: &str,
+    insertion: usize,
+) -> Vec<String> {
+    let has_tray = saved
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case(TRAY_GROUP_TOKEN));
+    let mut order = move_content_token(saved, visible, moved, insertion);
+    if has_tray && tray_group_trails(saved, visible.iter()) {
+        order.retain(|token| !token.eq_ignore_ascii_case(TRAY_GROUP_TOKEN));
+        order.push(TRAY_GROUP_TOKEN.to_owned());
+    }
+    order
+}
+
 pub const PINNED_LEAD_TOKENS: [&str; 3] = ["start", "search", "taskview"];
 pub const PINNED_TRAIL_TOKENS: [&str; 2] = ["tray", "bin"];
 
@@ -273,6 +467,7 @@ pub fn is_pinned_token(token: &str) -> bool {
 }
 
 /// Insertion index with hysteresis to stop a drag from flickering between slots.
+#[cfg(test)]
 pub fn insertion_index(
     slots: &[(f32, f32)],
     pointer: f32,
@@ -298,25 +493,6 @@ pub fn insertion_index(
         index -= 1;
     }
     index
-}
-
-/// How far a non-dragged item slides aside to open the landing slot.
-pub fn slide_for(item: usize, dragged: usize, insertion_index: usize, dragged_size: f32) -> f32 {
-    if item == dragged {
-        return 0.0;
-    }
-    let destination = if insertion_index > dragged {
-        insertion_index - 1
-    } else {
-        insertion_index
-    };
-    if item > dragged && item <= destination {
-        return -dragged_size;
-    }
-    if item < dragged && item >= destination {
-        return dragged_size;
-    }
-    0.0
 }
 
 /// Resolves the persisted placement. Settings written before the typed field
@@ -512,76 +688,18 @@ pub fn build_quoted_arguments(args: &[String]) -> String {
         .join(" ")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TrayPinKeyKind {
-    Guid,
-    Uid,
-    Path,
-    Wildcard,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrayPinKey {
-    pub kind: TrayPinKeyKind,
-    pub value: String,
-}
-
-/// Parses the `TrayPinIdentity` string form (`guid:{...}`, `uid:42|{GUID}`,
-/// `path:C:\...`, `path:*TrayIcon*`).
-pub fn parse_tray_pin_key(raw: &str) -> TrayPinKey {
-    let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix("guid:") {
-        return TrayPinKey {
-            kind: TrayPinKeyKind::Guid,
-            value: rest.trim().to_ascii_lowercase(),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("uid:") {
-        return TrayPinKey {
-            kind: TrayPinKeyKind::Uid,
-            value: rest.trim().to_owned(),
-        };
-    }
-    if let Some(rest) = raw.strip_prefix("path:") {
-        let value = rest.trim();
-        return TrayPinKey {
-            kind: if value.contains('*') {
-                TrayPinKeyKind::Wildcard
-            } else {
-                TrayPinKeyKind::Path
-            },
-            value: value.to_ascii_lowercase(),
-        };
-    }
-    TrayPinKey {
-        kind: TrayPinKeyKind::Path,
-        value: raw.to_ascii_lowercase(),
-    }
-}
-
-/// Wildcard pin keys (`|*...*|` in reference) compare by glob segment.
-pub fn tray_pin_matches(key: &TrayPinKey, guid: &str, uid: u32, path: &str) -> bool {
-    match key.kind {
-        TrayPinKeyKind::Guid => key.value == guid.to_ascii_lowercase(),
-        TrayPinKeyKind::Uid => key.value.split('|').any(|part| part == uid.to_string()),
-        TrayPinKeyKind::Path => path.to_ascii_lowercase() == key.value,
-        TrayPinKeyKind::Wildcard => {
-            let pattern = key.value.trim_matches('*').to_ascii_lowercase();
-            !pattern.is_empty() && path.to_ascii_lowercase().contains(&pattern)
-        }
-    }
-}
-
 /// Dropping files onto the Recycle Bin icon deletes them; other drops are ignored.
 pub fn drop_targets_recycle_bin(hit_bin: bool, paths: &[String]) -> bool {
     hit_bin && !paths.is_empty() && paths.iter().all(|p| !p.trim().is_empty())
 }
 
+#[cfg(test)]
 /// Positions of the first `count` files in a `DockStack` 4-column / 2-row preview.
 pub fn folder_stack_preview_cells(count: usize) -> Vec<(usize, usize)> {
     (0..count.min(8)).map(|i| (i % 4, i / 4)).collect()
 }
 
+#[cfg(test)]
 pub fn stack_badge_text(new_items: usize) -> String {
     if new_items == 0 {
         String::new()
@@ -590,6 +708,7 @@ pub fn stack_badge_text(new_items: usize) -> String {
     }
 }
 
+#[cfg(test)]
 /// `MainWindow.Groups`: live member count shown on a group icon.
 pub fn group_live_count(members: &[String], running_executables: &[String]) -> usize {
     members
@@ -622,13 +741,10 @@ pub fn is_stack_visible_file(name: &str) -> bool {
 // Auto-hide / hover / keyboard policy helpers.
 // ---------------------------------------------------------------------------
 
-/// `CubicEase.EaseOut` / `EaseInOut` as plain functions.
-/// `t` is clamped to `0..=1`; NaN counts as the start of the animation.
-pub fn cubic_ease_out(t: f32) -> f32 {
-    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-    1.0 - (1.0 - t).powi(3)
-}
+/// Shared `CubicEase.EaseOut` curve re-exported from `opentaskbar_design::tokens`.
+pub use opentaskbar_design::tokens::cubic_ease_out;
 
+#[cfg(test)]
 pub fn cubic_ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 {
@@ -688,18 +804,14 @@ pub const fn escape_cancels_drag(any_drag_active: bool) -> bool {
 
 /// One-shot latch read by the activation branches: a release reported after an
 /// Escape-cancelled gesture must not launch, open, resize or persist anything.
+#[cfg(test)]
 pub const fn click_after_drag_cancel(suppress: bool) -> bool {
     !suppress
 }
 
-/// Order restored after a cancelled content-order drag. Cancellation never
-/// commits the previewed order, so the pre-drag order is returned unchanged.
-pub fn cancel_state_after_drag<T: Clone>(begin_order: &[T]) -> Vec<T> {
-    begin_order.to_vec()
-}
-
 /// Index of the first Escape keystroke in `vks`, bounded to `max` steps. Used by
 /// the pure routing policy to collapse a multi-key burst to one Escape edge.
+#[cfg(test)]
 pub fn first_escape_keydown(vks: &[u16], escape_vk: u16, max: usize) -> Option<usize> {
     vks.iter().take(max).position(|&vk| vk == escape_vk)
 }
@@ -730,25 +842,35 @@ pub const fn keyboard_escape_should_route(
     vk_down && !injected && vk == escape_vk && !win_down && !ctrl_down
 }
 
-/// Where focus goes after a flyout/stack closes (reference focus-return handling).
-pub fn focus_return_target(flyout_open: bool, dock_item: Option<usize>) -> Option<usize> {
-    if flyout_open { dock_item } else { None }
+/// What pointer reconciliation after a modal interaction must do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerReconcile {
+    /// Nothing tracked: no hover and no armed leave notification.
+    None,
+    /// The pointer is elsewhere: run the leave path (clears hover and tracking).
+    Leave,
+    /// The pointer is still over the dock but `TME_LEAVE` is one-shot and may
+    /// have been consumed while a modal loop owned the window procedure:
+    /// re-arm it so the next real leave is delivered.
+    RearmTracking,
 }
 
-/// A slider capture keeps the hover panel open even when the pointer leaves briefly.
-pub fn hover_panel_stays_open(
-    intent_elapsed_ms: u64,
-    pointer_valid: bool,
-    slider_captured: bool,
-    suppressed: bool,
-) -> bool {
-    if suppressed || intent_elapsed_ms < HOVER_INTENT_MS {
-        return false;
+/// `WM_MOUSELEAVE` can be swallowed by a modal flyout or context menu holding
+/// the dock state. Without recovery, `tracking_mouse` stays set forever and
+/// auto-hide treats the dock as permanently busy. This decides the recovery.
+#[must_use]
+pub const fn reconcile_pointer_action(
+    has_hover: bool,
+    tracking: bool,
+    pointer_elsewhere: bool,
+) -> PointerReconcile {
+    if pointer_elsewhere && (has_hover || tracking) {
+        PointerReconcile::Leave
+    } else if tracking {
+        PointerReconcile::RearmTracking
+    } else {
+        PointerReconcile::None
     }
-    pointer_valid || slider_captured
 }
 
-pub fn themed_full_width_active(settings: &DockSettings) -> bool {
-    settings.dock_width_mode == opentaskbar_core::settings::DockWidthMode::Fill
-        || settings.dock_shell_style == opentaskbar_core::settings::DockShellStyle::FullWidthBar
-}
+pub use opentaskbar_ui::layout::themed_full_width_active;

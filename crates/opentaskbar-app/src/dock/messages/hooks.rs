@@ -1,8 +1,6 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::implicit_clone,
@@ -13,6 +11,20 @@ use crate::dock::*;
 /// Longest gap between an app's `HSHELL_FLASH` and the redraw that ends that flash's
 /// lit phase. Windows flashes at the caret blink rate (530 ms by default).
 const ATTENTION_FLASH_PHASE_MAX: Duration = Duration::from_millis(1500);
+
+/// Whether a dropped path is an executable/shortcut launcher that can be pinned.
+/// Launchers are pinned instead of being passed to the hovered app for execution.
+pub(in crate::dock) fn is_pinnable_launcher(path: &str) -> bool {
+    let is_launcher = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("exe")
+                || ext.eq_ignore_ascii_case("lnk")
+                || ext.eq_ignore_ascii_case("url")
+        });
+    is_launcher && pins::pin_from_path(path).is_some()
+}
 
 /// Records a flash for `hwnd` (replacing any earlier entry) and bounds the list
 /// so several apps flashing at once cannot misattribute each other's redraws.
@@ -32,6 +44,17 @@ fn redraw_ends_flash_phase(flashes: &mut Vec<(usize, Instant)>, hwnd: usize, now
     };
     let at = flashes.remove(pos).1;
     now.saturating_duration_since(at) <= ATTENTION_FLASH_PHASE_MAX
+}
+
+/// Only the dock that owns the shell hook forwards attention events.
+/// Redraws between flashes only affect the static highlight.
+fn relays_attention_event(owns_shell_hook: bool, event: usize, animations: bool) -> bool {
+    owns_shell_hook
+        && match event {
+            HSHELL_FLASH_CODE => true,
+            HSHELL_REDRAW_CODE => !animations,
+            _ => false,
+        }
 }
 
 fn window_attention_slot_index(slots: &[DockSlot], hwnd: usize, root: usize) -> Option<usize> {
@@ -60,8 +83,8 @@ fn attention_is_bound_to_tracked_windows() {
         hwnd: 456,
         pid: 100,
         title: "Tray".into(),
-        exe_path: pin.launch_path.clone(),
-        aumid: String::new(),
+        exe_path: pin.launch_path.clone().into(),
+        aumid: "".into(),
         is_foreground: false,
     };
     let slots = build_slots_for(&[pin], &[running], &[], &settings);
@@ -132,6 +155,17 @@ impl DockState {
     /// `HSHELL_WINDOWACTIVATED` / `HSHELL_RUDEAPPACTIVATED`) for instant close detection,
     /// app attention blink, and auto-clear on focus.
     pub(crate) fn handle_shell_hook(&mut self, event: usize, target_hwnd: usize) {
+        if !self.is_secondary
+            && matches!(
+                event,
+                HSHELL_WINDOWCREATED_CODE
+                    | HSHELL_WINDOWDESTROYED_CODE
+                    | HSHELL_WINDOWACTIVATED_CODE
+                    | HSHELL_RUDEAPPACTIVATED_CODE
+            )
+        {
+            crate::dock::run::relay_shell_window_event(self.hwnd, event, target_hwnd);
+        }
         if target_hwnd == 0
             && !matches!(
                 event,
@@ -140,6 +174,15 @@ impl DockState {
         {
             return;
         }
+        if !self.is_secondary
+            && matches!(
+                event,
+                HSHELL_WINDOWCREATED_CODE | HSHELL_WINDOWDESTROYED_CODE
+            )
+        {
+            // A fullscreen window can disappear without a foreground change.
+            crate::dock::run::post_fullscreen_recheck();
+        }
         match event {
             HSHELL_WINDOWCREATED_CODE => {
                 self.request_window_snapshot_for_creation();
@@ -147,6 +190,11 @@ impl DockState {
             HSHELL_WINDOWDESTROYED_CODE => {
                 self.forget_genie_window(target_hwnd);
                 crate::platform::taskbar_overlay::forget_window(target_hwnd);
+                // The worker snapshot that still lists this window is older than
+                // the destroy notice; drop it so the reconcile below verifies the
+                // handle instead of trusting the stale enumeration.
+                Arc::make_mut(&mut self.window_snapshot_previous)
+                    .retain(|window| window.hwnd != target_hwnd);
                 if self.is_suspended() || self.drag.is_some() {
                     return;
                 }
@@ -170,6 +218,20 @@ impl DockState {
                 if unsafe { GetForegroundWindow() } as usize == target_hwnd {
                     return;
                 }
+                if alt_tab_3d::trace::relevant() {
+                    let mut fields = alt_tab_3d::trace::foreground_fields();
+                    fields.push(("dock", alt_tab_3d::trace::hex(self.hwnd)));
+                    fields.push(("target", alt_tab_3d::trace::hex(target_hwnd)));
+                    fields.push(("target_class", alt_tab_3d::trace::class_name(target_hwnd)));
+                    fields.extend(alt_tab_3d::trace::window_fields(target_hwnd));
+                    alt_tab_3d::trace::event(
+                        alt_tab_3d::trace::correlation(),
+                        "attention-flash",
+                        &fields,
+                    );
+                }
+                // Another dock may track a window this dock does not show.
+                self.relay_attention_event(event, target_hwnd);
                 let Some(idx) = self.find_window_attention_slot(target_hwnd) else {
                     return;
                 };
@@ -189,6 +251,19 @@ impl DockState {
                 }
             }
             HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE => {
+                if alt_tab_3d::trace::relevant() {
+                    let mut fields = alt_tab_3d::trace::foreground_fields();
+                    fields.push(("dock", alt_tab_3d::trace::hex(self.hwnd)));
+                    fields.push(("target", alt_tab_3d::trace::hex(target_hwnd)));
+                    fields.push(("target_class", alt_tab_3d::trace::class_name(target_hwnd)));
+                    alt_tab_3d::trace::event(
+                        alt_tab_3d::trace::correlation(),
+                        "shell-activate",
+                        &fields,
+                    );
+                }
+                crate::dock::input_trace::activation(target_hwnd);
+                self.log_monitor_geometry("activation");
                 let launcher_active =
                     crate::platform::launcher_compat::is_launcher_hwnd(target_hwnd as HWND)
                         || crate::platform::launcher_compat::is_launcher_foreground();
@@ -204,13 +279,21 @@ impl DockState {
                     self.hide_preview_now();
                     self.disarm_hover_intent();
                     self.hover_flyout_pending = None;
-                    window_picker::request_close_all();
-                } else if should_reassert_dock_topmost(
-                    launcher_active,
-                    restore_topmost,
-                    !self.is_suspended() && !self.target_hidden && !self.fullscreen_on_own_monitor,
-                ) {
-                    self.raise_dock_topmost();
+                } else {
+                    // Every foreground change is the earliest fullscreen
+                    // notice: refresh without the 1 s throttle before deciding
+                    // whether to re-promote, avoiding a Z-order fight with a
+                    // launching fullscreen game.
+                    self.refresh_fullscreen_state_now(Instant::now());
+                    if should_reassert_dock_topmost(
+                        launcher_active,
+                        restore_topmost,
+                        !self.is_suspended()
+                            && !self.target_hidden
+                            && !self.fullscreen_on_own_monitor,
+                    ) {
+                        self.raise_dock_topmost();
+                    }
                 }
                 crate::dock::run::post_fullscreen_recheck();
                 // Activation must update both the old and new active slots, even
@@ -283,8 +366,28 @@ impl DockState {
                     self.update_visuals();
                 }
             }
-            HSHELL_REDRAW_CODE => self.dim_attention_between_flashes(target_hwnd),
+            HSHELL_REDRAW_CODE => {
+                self.relay_attention_event(event, target_hwnd);
+                self.dim_attention_between_flashes(target_hwnd);
+                // The shell redraws a taskbar button when its caption changes,
+                // so this is the title-change notification. Mark the inventory
+                // dirty; the next poll consumes it. Without this, titles would
+                // only refresh on the 2 s reconciliation pass.
+                if !self.is_suspended() {
+                    self.window_snapshot_dirty = true;
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn relay_attention_event(&self, event: usize, target_hwnd: usize) {
+        if relays_attention_event(
+            self.shell_hook_registered,
+            event,
+            self.animations_effective(),
+        ) {
+            crate::dock::run::post_attention_relay(self.hwnd, event, target_hwnd);
         }
     }
 
@@ -364,11 +467,6 @@ impl DockState {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn set_notification_badge(&mut self, launch_path: &str, count: u32) {
-        self.set_notification_badge_for(launch_path, 0, count);
-    }
-
     /// O5 portable fallback: forwards flashing / alerting background windows to the
     /// Dynamic Island as notification pills (only the primary dock owns the island).
     pub(crate) fn forward_island_alerts(&mut self) {
@@ -443,17 +541,17 @@ impl DockState {
 
     pub(crate) fn set_dock_pin(&mut self, slot_index: usize, path: &str, pinned: bool) {
         if pinned && pins::pin_from_path(path).is_none() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorPinAppUnavailable"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorPinAppUnavailable));
             return;
         }
         let settings_path = settings::settings_path();
         // Pinning edits the on-disk file; a rejected file must not be rebuilt from
         // defaults, so the pin is refused instead of saving over it.
         let mut next = match settings::try_load_from(&settings_path) {
-            Ok(next) => next,
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!("Could not read settings for pin: {err}"));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -518,16 +616,16 @@ impl DockState {
     pub(crate) fn set_background_pin(&mut self, path: &str, pinned: bool) {
         // Pin keys can be `guid:` / `path:` / AppsFolder specs, not just existing files.
         if path.trim().is_empty() {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorPinBackgroundTargetEmpty"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorPinBackgroundTargetEmpty));
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => next,
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(err) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for background pin: {err}"
                 ));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -540,12 +638,12 @@ impl DockState {
             return;
         }
         let mut next = match settings::try_load_from(&settings::settings_path()) {
-            Ok(next) => next,
+            Ok(next) => scoped_dock_settings(next, &self.monitor, self.is_secondary),
             Err(error) => {
                 opentaskbar_core::log::error(format!(
                     "Could not read settings for tray reorder: {error}"
                 ));
-                tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+                tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
                 return;
             }
         };
@@ -567,7 +665,7 @@ impl DockState {
         self.settings.clone_from(next);
         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
             opentaskbar_core::log::error(format!("Could not save dock pin change: {error}"));
-            tray::show_action_error(self.hwnd, &loc::t("ErrorSaveDockPin"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorSaveDockPin));
             return;
         }
 
@@ -578,82 +676,15 @@ impl DockState {
     }
 
     pub(crate) fn handle_drop_files(&mut self, hdrop: usize) {
+        // WM_DROPFILES owns the HDROP handle; extraction releases it exactly once.
+        // OLE drops use the same policy after the COM layer copies the paths.
+        let files = win32::extract_dropped_files_bounded(hdrop, 64);
         let mut screen_pt = POINT { x: 0, y: 0 };
-        unsafe {
-            GetCursorPos(&mut screen_pt);
-        }
-        let files = win32::extract_dropped_files(hdrop);
-        self.handle_dropped_paths(files, screen_pt);
+        unsafe { GetCursorPos(&mut screen_pt) };
+        self.handle_external_file_drop(files, screen_pt);
     }
 
-    /// Drop from the OLE target: the drag hover ends before the drop is routed.
-    pub(crate) fn handle_file_drop(&mut self) {
-        self.end_file_drag_hover();
-        if let Some(drop) = file_drop_target::take_pending_drop(self.hwnd) {
-            self.handle_dropped_paths(drop.paths, drop.screen_point);
-        }
-    }
-
-    /// An OLE drag over the dock: tracks the app under the pointer like a mouse
-    /// hover and arms the bring-to-front timer when it settles on a new app.
-    pub(crate) fn handle_file_drag_over(&mut self) {
-        if self.is_suspended() || self.interaction_locked() {
-            return;
-        }
-        let mut pt = POINT { x: 0, y: 0 };
-        unsafe {
-            GetCursorPos(&mut pt);
-            ScreenToClient(self.hwnd as HWND, &mut pt);
-        }
-        let (mx, my) = (pt.x as f32 / self.dpi, pt.y as f32 / self.dpi);
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
-        let over = self
-            .hit_test_dips(mx, my)
-            .then(|| self.slot_index_at(main))
-            .flatten();
-        let target = over.and_then(|idx| self.slots[idx].windows.first().map(|w| w.hwnd));
-        if target != self.drag_hover_window {
-            self.drag_hover_window = target;
-            unsafe {
-                KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
-                if target.is_some() {
-                    SetTimer(self.hwnd as HWND, TIMER_DRAG_HOVER, DRAG_HOVER_MS, None);
-                }
-            }
-        }
-        if over.is_some() && self.hover_mouse_x.is_none() {
-            self.begin_hover_session();
-        }
-        self.hover_mouse_x = over.map(|_| main);
-        if self.hovered_idx != over {
-            self.hovered_idx = over;
-            self.ensure_animation();
-            self.update_visuals();
-        }
-    }
-
-    /// The drag left, dropped or was cancelled: the hover ends like a mouse leave.
-    pub(crate) fn end_file_drag_hover(&mut self) {
-        self.drag_hover_window = None;
-        unsafe {
-            KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
-        }
-        self.handle_mouse_leave();
-    }
-
-    /// The drag rested on one running app long enough: bring its window forward.
-    pub(crate) fn handle_drag_hover_timer(&mut self) {
-        unsafe {
-            KillTimer(self.hwnd as HWND, TIMER_DRAG_HOVER);
-        }
-        if let Some(window) = self.drag_hover_window.take()
-            && !self.is_suspended()
-        {
-            tracker::activate_window(window);
-        }
-    }
-
-    fn handle_dropped_paths(&mut self, mut files: Vec<String>, screen_pt: POINT) {
+    pub(crate) fn handle_external_file_drop(&mut self, files: Vec<String>, screen_pt: POINT) {
         if files.is_empty() {
             return;
         }
@@ -663,10 +694,15 @@ impl DockState {
         let my = pt.y as f32 / self.dpi;
         let sm = self.live_scroll_metrics();
         let (_, _, widget_rects) = self.right_widget_rects_dips();
-        if let Some((_, rect)) = widget_rects.iter().find(|(id, _)| *id == "filedrop")
-            && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
+        if let Some((_, rect)) = widget_rects.iter().find(|(index, _)| {
+            self.widget_visuals
+                .get(*index)
+                .is_some_and(|widget| widget.id == "filedrop")
+        }) && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
         {
-            files.truncate(opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS);
+            let files = &files[..files
+                .len()
+                .min(opentaskbar_core::local_widget_data::MAX_FILE_DROP_ITEMS)];
             let result = self
                 .widget_runtime
                 .local_widget_store
@@ -675,20 +711,20 @@ impl DockState {
                 .and_then(|mut store| {
                     crate::widgets::local_widgets::add_file_drop_references(
                         &mut store,
-                        &files,
+                        files,
                         self.settings.shelf_max_items(),
                     )
                 });
             match result {
                 Ok(summary) if summary.limit_reached => {
-                    tray::show_action_error(self.hwnd, &loc::t("FileDropLimitReached"));
+                    tray::show_action_error(self.hwnd, loc::t(loc::Key::FileDropLimitReached));
                 }
                 Ok(_) => {}
                 Err(error) => {
                     let message = loc::t(crate::widgets::local_widgets::file_drop_data_error_key(
                         &error,
                     ));
-                    tray::show_action_error(self.hwnd, &message);
+                    tray::show_action_error(self.hwnd, message);
                 }
             }
             self.widget_runtime.tooltip_text = None;
@@ -698,9 +734,10 @@ impl DockState {
 
         // Dropping files on the Win11 Show Desktop corner moves (or Ctrl+copies) them
         // to the Desktop through a real SHFileOperation with Explorer undo support.
+        let area = self.dock_area();
         let over_desktop_corner = self.settings.show_desktop_button
-            && (self.monitor.right - screen_pt.x).unsigned_abs() <= 24
-            && (self.monitor.bottom - screen_pt.y).unsigned_abs() <= 48;
+            && (area.right - screen_pt.x).unsigned_abs() <= 24
+            && (area.bottom - screen_pt.y).unsigned_abs() <= 48;
         if over_desktop_corner {
             let copy = win32::is_ctrl_down();
             let paths: Vec<String> = files.to_vec();
@@ -710,7 +747,8 @@ impl DockState {
             return;
         }
 
-        self.hover_mouse_x = Some(mx);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        self.hover_mouse_x = Some(self.logical_main_coordinate(axis, mx, my));
         self.update_hovered_index_from_mouse();
 
         // Dropping files onto the Recycle Bin deletes them (move to bin, not permanent).
@@ -770,40 +808,61 @@ impl DockState {
             return;
         }
 
-        // If dropped directly onto an app icon, open the dropped files with that app.
-        if let Some(idx) = self.hovered_idx
+        // External executables/shortcuts are meant to be pinned even when the
+        // pointer is over an existing dock app. Only document/file drops open
+        // in the hovered app; a mixed drop still pins its launchers instead of
+        // passing them to the app as arguments.
+        let launcher_files: Vec<&String> = files
+            .iter()
+            .filter(|path| is_pinnable_launcher(path))
+            .collect();
+        let document_files: Vec<String> = files
+            .iter()
+            .filter(|path| !is_pinnable_launcher(path))
+            .cloned()
+            .collect();
+        let launched_documents = if let Some(idx) = self.hovered_idx
+            && !document_files.is_empty()
             && let Some(slot) = self.slots.get(idx)
+            && slot.windows.is_empty()
         {
-            opentaskbar_core::launch_trace::note_trigger("dock file drop on app");
             let target = drop_launch_target(slot, &self.pins, &self.running_windows);
-            let args = layout::build_quoted_arguments(&files);
+            let args = layout::build_quoted_arguments(&document_files);
             pins::launch_with_args(target, args);
+            true
+        } else {
+            false
+        };
+        if launched_documents && launcher_files.is_empty() {
             return;
         }
 
         // Otherwise pin dropped executables and shortcuts to the dock, and pin
-        // dropped folders as individual folder stacks.
+        // dropped folders as individual folder stacks. When documents were
+        // already launched above, only the remaining launchers are pinned.
         let mut added = false;
         let mut stacks_added = false;
-        for path in files {
-            if Path::new(&path).is_dir() {
-                stacks_added |= layout::add_stack_folder(&mut self.settings.stack_folders, &path);
+        for path in &files {
+            if launched_documents && !is_pinnable_launcher(path) {
                 continue;
             }
-            let lower = path.to_lowercase();
-            if (lower.ends_with(".exe") || lower.ends_with(".lnk") || lower.ends_with(".url"))
+            if Path::new(path).is_dir() {
+                stacks_added |= layout::add_stack_folder(&mut self.settings.stack_folders, path);
+                continue;
+            }
+            if is_pinnable_launcher(path)
                 && !self
                     .settings
                     .user_pinned_apps
                     .iter()
-                    .any(|p| pin_specs_match(p, &path))
+                    .any(|p| pin_specs_match(p, path))
             {
                 // Same identity rule as the context-menu toggle: a dropped
                 // exe must cancel a stale `.lnk` unpinned entry for the app.
                 self.settings
                     .user_unpinned_apps
-                    .retain(|p| !pin_specs_match(p, &path));
-                self.settings.user_pinned_apps.push(path);
+                    .retain(|p| !pin_specs_match(p, path));
+                self.settings.user_pinned_apps.push(path.clone());
                 added = true;
             }
         }

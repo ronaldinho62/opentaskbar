@@ -1,49 +1,49 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::single_match_else)]
 use crate::dock::dynamic_island::*;
 
 /// Builds a smooth Volume HUD event immediately for wheel and hardware-key adjustments
 /// without waiting for the 250-400 ms background service poll tick.
 pub(crate) fn make_volume_hud_event(pct: u8, muted: bool, settings: &DockSettings) -> HudEvent {
-    let pct = pct.min(100);
-    let (icon, title, progress) = if muted || pct == 0 {
-        ("\u{E74F}", loc::t("AudioMuted"), Some(0.0))
-    } else {
-        let icon = match pct {
-            0..=33 => "\u{E993}",
-            34..=66 => "\u{E994}",
-            _ => "\u{E995}",
-        };
-        (icon, loc::t("Volume"), Some(f32::from(pct) / 100.0))
-    };
-    HudEvent {
-        kind: crate::platform::hud_monitor::HudKind::Volume,
-        icon,
-        title,
-        subtitle: format!("{pct}%"),
-        progress,
-        accent_rgb: None,
-        duration_ms: settings.hud_duration_ms(),
-    }
+    crate::platform::hud_monitor::volume_event(pct.min(100), muted, settings.hud_duration_ms())
 }
 
 /// Builds a smooth Brightness HUD event immediately for wheel adjustments without waiting
 /// for the background HUD poll tick.
 pub(crate) fn make_brightness_hud_event(pct: u8, settings: &DockSettings) -> HudEvent {
-    let pct = pct.min(100);
-    HudEvent {
-        kind: crate::platform::hud_monitor::HudKind::Brightness,
-        icon: "\u{E706}",
-        title: loc::t("QuickBrightness"),
-        subtitle: format!("{pct}%"),
-        progress: Some(f32::from(pct) / 100.0),
-        accent_rgb: None,
-        duration_ms: settings.hud_duration_ms(),
+    crate::platform::hud_monitor::brightness_event(pct.min(100), settings.hud_duration_ms())
+}
+
+fn morph_pose(morph: &mut Option<(Instant, bool)>, now: Instant) -> (f32, f32, f32) {
+    let Some((start, expanding)) = *morph else {
+        return (1.0, 1.0, 1.0);
+    };
+    let t = (now.saturating_duration_since(start).as_secs_f32() / MORPH_DURATION_SECS).min(1.0);
+    if t >= 1.0 {
+        *morph = None;
+        return (1.0, 1.0, 1.0);
     }
+    let ease = cubic_ease_out(t);
+    if expanding {
+        let s = ease + 0.025 * (t * std::f32::consts::PI).sin() * (1.0 - t);
+        (0.88 + 0.12 * s, 0.38 + 0.62 * s, 0.55 + 0.45 * ease)
+    } else {
+        (1.10 - 0.10 * ease, 1.24 - 0.24 * ease, 0.72 + 0.28 * ease)
+    }
+}
+
+#[test]
+fn collapse_keeps_its_scale_until_settled() {
+    let now = Instant::now();
+    let mut morph = Some((now, false));
+    assert_eq!(morph_pose(&mut morph, now).1, 1.24);
+    assert_eq!(
+        morph_pose(&mut morph, now + std::time::Duration::from_secs(1)),
+        (1.0, 1.0, 1.0)
+    );
+    assert!(morph.is_none());
 }
 
 impl DynamicIslandWindow {
@@ -63,9 +63,15 @@ impl DynamicIslandWindow {
             }
             self.details_node.set_content(None);
             self.details_node.set_opacity(0.0);
-            for (node, key) in self.page_nodes.iter().zip(&mut self.page_keys) {
+            for ((node, key), surface) in self
+                .page_nodes
+                .iter()
+                .zip(&mut self.page_keys)
+                .zip(&mut self.page_surfaces)
+            {
                 node.set_content(None);
                 key.clear();
+                *surface = None;
             }
             self.details_node.hide();
             self.details_visible = false;
@@ -254,9 +260,8 @@ impl DynamicIslandWindow {
                     || !self.settings.prayer_reminder_enabled
                     || self.settings.focus_mode
                     || self.fullscreen_on_monitor()
-                    || !crate::widgets::telemetry::now_unix_sec().is_some_and(|now| {
-                        (n.timestamp_unix..n.timestamp_unix + 60).contains(&now.unsigned_abs())
-                    }))
+                    || !crate::widgets::telemetry::now_unix_sec()
+                        .is_some_and(|now| next.is_current_prayer_reminder(now.unsigned_abs())))
             {
                 continue;
             }
@@ -334,7 +339,7 @@ impl DynamicIslandWindow {
     /// Owner island only: N9 privacy, N1 HUD and O5 Action Center polls on the existing
     /// visibility tick (rate-limited, each gated by its setting).
     pub(crate) fn poll_services(&mut self) {
-        if self.services.is_none() || is_modal_flyout_active() {
+        if self.services.is_none() || self.suspended || is_modal_flyout_active() {
             return;
         }
         let now = Instant::now();
@@ -354,7 +359,7 @@ impl DynamicIslandWindow {
         // N9: zero registry access while disabled.
         let bits = services
             .privacy
-            .poll(self.settings.privacy_indicators_enabled())
+            .poll(PRIVACY_DOTS_ON_CAPSULE && self.settings.privacy_indicators_enabled())
             .bitmask();
         PRIVACY_BITS.with(|cell| cell.set(bits));
 
@@ -387,9 +392,12 @@ impl DynamicIslandWindow {
         }
     }
 
-    /// Privacy indicator dots are disabled on the Dynamic Island capsule.
     pub(crate) fn sync_privacy_dots(&mut self) {
-        let bits = 0;
+        let bits = if PRIVACY_DOTS_ON_CAPSULE {
+            PRIVACY_BITS.with(std::cell::Cell::get)
+        } else {
+            0
+        };
         if bits == self.privacy_dots {
             return;
         }
@@ -462,11 +470,16 @@ impl DynamicIslandWindow {
                     .find(|id| registry::canonical_widget_id(id).starts_with("aiusage"))
                     .cloned()
                     .unwrap_or_else(|| "aiusage_claude".to_owned());
-                match self
+                let spec = self
                     .runtime
                     .get()
-                    .chip_spec(&id, &self.settings, self.is_dark)
-                {
+                    .chip_spec(&id, &self.settings, self.is_dark);
+                // The closed line prints the data, whatever the chip appearance is.
+                let spec = match spec {
+                    WidgetChipSpec::AiStyled { base, .. } => *base,
+                    spec => spec,
+                };
+                match spec {
                     WidgetChipSpec::AiDual { rows, .. } => rows.first().map(|row| {
                         let value = row.1.map_or_else(
                             || "—".to_owned(),
@@ -500,6 +513,7 @@ impl DynamicIslandWindow {
     /// a media session is playing.
     pub(crate) fn update_waveform_timer(&mut self) {
         let wanted = self.is_visible
+            && !self.suspended
             && !self.flyout_open
             && !is_modal_flyout_active()
             && effective_animations_enabled(
@@ -573,7 +587,12 @@ impl DynamicIslandWindow {
 
     /// Follow-mouse: moves this single island to the monitor under the cursor.
     pub(crate) fn follow_cursor_monitor(&mut self) {
-        if self.pointer_down || self.is_dragging || self.flyout_open || self.pointer_inside {
+        if crate::dock::widget_transfer::active()
+            || self.pointer_down
+            || self.is_dragging
+            || self.flyout_open
+            || self.pointer_inside
+        {
             return;
         }
         // A custom drop position wins: follow-mouse must not drag it back to
@@ -598,6 +617,11 @@ impl DynamicIslandWindow {
             return;
         };
         self.monitor = monitor;
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            self.hwnd,
+            self.monitor.settings_id(),
+        );
         self.refresh_hz = win32::monitor_refresh_hz(&self.monitor.device_name);
         self.last_fullscreen_scan = None;
         self.invalidate_surfaces();
@@ -632,10 +656,15 @@ impl DynamicIslandWindow {
             return true;
         }
         // N2: dragging files toward the island opens it so it can take the drop.
+        // A widget dragged out of a Dock is routed through the source window's
+        // hook, so this island sees no pointer messages; its transfer session
+        // proves the button is held and that the drop belongs to an island.
         let drag_zone = rect.top + (COMPACT_HEIGHT_DIPS * dpi).round() as i32;
         // SAFETY: plain key state query.
         let lbutton = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
-        pt.y <= drag_zone && lbutton && crate::dock::external_file_drag_active()
+        pt.y <= drag_zone
+            && lbutton
+            && (crate::dock::external_file_drag_active() || crate::dock::widget_transfer::active())
     }
 
     /// Opens / closes the user reveal (Minimal shows Full content, Closed becomes visible).
@@ -698,6 +727,14 @@ impl DynamicIslandWindow {
         {
             return;
         }
+        // A cross-surface widget drag never enters this island as a pointer,
+        // so a reveal made for its drop would close again after
+        // `REVEAL_CLOSE_MS` before the button is released. Keep the target
+        // open for the rest of the drag and let the next expiry close it.
+        if crate::dock::widget_transfer::active() {
+            self.arm_auto_close();
+            return;
+        }
         if self.island.expanded {
             self.set_expanded(false);
             if effective_animations_enabled(
@@ -749,6 +786,7 @@ impl DynamicIslandWindow {
         self.chrome_key.clear();
         self.render_all();
         self.update_waveform_timer();
+        self.retune_visibility_timer();
     }
 
     pub(crate) fn on_hover_expand_timer(&mut self) {
@@ -826,62 +864,6 @@ impl DynamicIslandWindow {
         let _ = win32::extract_dropped_files(hdrop);
     }
 
-    pub(crate) fn start_gulp(&mut self) {
-        if !effective_animations_enabled(self.settings.animations_enabled, self.settings.focus_mode)
-        {
-            return;
-        }
-        self.gulp_start = Some(Instant::now());
-        let interval_ms = self.anim_interval_ms().max(8);
-        // SAFETY: `self.hwnd` is this island's live window.
-        unsafe {
-            SetTimer(self.hwnd as HWND, TIMER_GULP, interval_ms, None);
-        }
-    }
-
-    /// Quick squeeze then a small overshoot around the capsule center.
-    pub(crate) fn step_gulp(&mut self) {
-        let Some(start) = self.gulp_start else {
-            // SAFETY: `self.hwnd` is this island's live window.
-            unsafe {
-                KillTimer(self.hwnd as HWND, TIMER_GULP);
-            }
-            return;
-        };
-        let t = start.elapsed().as_secs_f32() / GULP_DURATION_SECS;
-        let done = t >= 1.0
-            || !effective_animations_enabled(
-                self.settings.animations_enabled,
-                self.settings.focus_mode,
-            );
-        let scale = if done {
-            1.0
-        } else {
-            1.0 - GULP_SCALE * (std::f32::consts::TAU * t).sin() * (1.0 - t)
-        };
-        let dpi = self.dpi();
-        let tx = self.capsule_width() * dpi * (1.0 - scale) * 0.5;
-        let ty = self.height_dips() * dpi * (1.0 - scale) * 0.5;
-        self.chrome_node.set_transform(scale, scale, tx, ty);
-        match self.presentation {
-            Presentation::Full => self.viewport_node.set_transform(scale, scale, tx, ty),
-            Presentation::Overlay => {
-                if let Some(node) = &self.overlay_node {
-                    node.set_transform(scale, scale, tx, ty);
-                }
-            }
-            Presentation::Minimal => {}
-        }
-        if done {
-            self.gulp_start = None;
-            // SAFETY: `self.hwnd` is this island's live window.
-            unsafe {
-                KillTimer(self.hwnd as HWND, TIMER_GULP);
-            }
-        }
-        self.dcomp.commit_if_dirty();
-    }
-
     pub(crate) fn details_resting_origin_px(&self) -> (f32, f32) {
         let dpi = self.dpi();
         if let Some(layout) = &self.detail_layout {
@@ -896,14 +878,10 @@ impl DynamicIslandWindow {
         }
     }
 
-    pub(crate) fn apply_capsule_transform(&self, sx: f32, sy: f32, opacity: f32, anchor_top: bool) {
+    pub(crate) fn apply_capsule_transform(&self, sx: f32, sy: f32, opacity: f32, now: Instant) {
         let dpi = self.dpi();
         let tx = self.capsule_width() * dpi * (1.0 - sx) * 0.5;
-        let ty = if anchor_top {
-            0.0
-        } else {
-            self.height_dips() * dpi * (1.0 - sy) * 0.5
-        };
+        let ty = 0.0;
         let alpha = opacity.clamp(0.0, 1.0);
         self.chrome_node.set_transform(sx, sy, tx, ty);
         self.chrome_node.set_opacity(alpha);
@@ -931,8 +909,7 @@ impl DynamicIslandWindow {
                         ty,
                         alpha,
                     } => {
-                        let (shift_x, fade) =
-                            self.detail_transition_effect(std::time::Instant::now());
+                        let (shift_x, fade) = self.detail_transition_effect(now);
                         self.details_node.set_transform(sx, sy, tx + shift_x, ty);
                         self.details_node.set_opacity(alpha * fade);
                     }
@@ -968,19 +945,21 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn arm_transition_timer(&mut self) {
-        if unsafe {
-            SetTimer(
-                self.hwnd as HWND,
-                TIMER_TRANSITION,
-                self.anim_interval_ms(),
-                None,
-            )
-        } == 0
+        // A suspended island has no timer to finish a transition: settle it at once.
+        if self.suspended
+            || unsafe {
+                SetTimer(
+                    self.hwnd as HWND,
+                    TIMER_TRANSITION,
+                    self.anim_interval_ms(),
+                    None,
+                )
+            } == 0
         {
             self.morph_anim = None;
             self.entrance = None;
             self.detail_transition = None;
-            self.apply_capsule_transform(1.0, 1.0, 1.0, true);
+            self.apply_capsule_transform(1.0, 1.0, 1.0, Instant::now());
         }
     }
 
@@ -994,7 +973,15 @@ impl DynamicIslandWindow {
         let t = (now.saturating_duration_since(start).as_secs_f32() / SLIDE_DURATION_SECS)
             .clamp(0.0, 1.0);
         let ease = cubic_ease_out(t);
-        ((1.0 - ease) * direction as f32 * 28.0 * self.dpi(), ease)
+        let dir_sign = if opentaskbar_ui::direction::direction().is_rtl() {
+            -1.0
+        } else {
+            1.0
+        };
+        (
+            (1.0 - ease) * direction as f32 * dir_sign * 28.0 * self.dpi(),
+            ease,
+        )
     }
 
     /// Arms a slide-in/fade transition for the expanded detail card after a
@@ -1013,53 +1000,47 @@ impl DynamicIslandWindow {
         self.step_transition();
     }
 
-    pub(crate) fn step_detail_transition(&mut self) {
-        if self.detail_transition.is_none() {
-            return;
-        }
-        let done = self
-            .detail_transition
-            .is_some_and(|(start, _)| start.elapsed().as_secs_f32() >= SLIDE_DURATION_SECS);
-        if done {
-            self.detail_transition = None;
-        }
-        self.apply_capsule_transform(1.0, 1.0, 1.0, true);
-    }
-
     pub(crate) fn step_transition(&mut self) {
-        self.step_morph_animation();
-        self.step_entrance();
-        self.step_detail_transition();
-        if self.morph_anim.is_none() && self.entrance.is_none() && self.detail_transition.is_none()
+        let now = Instant::now();
+        if self.morph_anim.is_some() || self.detail_transition.is_some() {
+            if self.detail_transition.is_some_and(|(start, _)| {
+                now.saturating_duration_since(start).as_secs_f32() >= SLIDE_DURATION_SECS
+            }) {
+                self.detail_transition = None;
+            }
+            let (sx, sy, alpha) = morph_pose(&mut self.morph_anim, now);
+            self.apply_capsule_transform(sx, sy, alpha, now);
+        }
+        if self.maximize_motion.active {
+            let dt = self
+                .maximize_last_tick
+                .replace(now)
+                .map_or(1.0 / 60.0, |prev| {
+                    now.saturating_duration_since(prev)
+                        .as_secs_f32()
+                        .clamp(0.001, 0.05)
+                });
+            let _ = self.maximize_motion.step(dt);
+            if !self.maximize_motion.active {
+                self.maximize_last_tick = None;
+            }
+            self.detail_key.clear();
+            self.chrome_key.clear();
+            self.relayout();
+            self.position_window();
+            self.render_all();
+        }
+        self.step_entrance(now);
+        if self.morph_anim.is_none()
+            && self.entrance.is_none()
+            && self.detail_transition.is_none()
+            && !self.maximize_motion.active
         {
             unsafe {
                 KillTimer(self.hwnd as HWND, TIMER_TRANSITION);
             }
         }
         self.dcomp.commit_if_dirty();
-    }
-
-    pub(crate) fn step_morph_animation(&mut self) {
-        let Some((start, expanding)) = self.morph_anim else {
-            return;
-        };
-        let t = (start.elapsed().as_secs_f32() / MORPH_DURATION_SECS).clamp(0.0, 1.0);
-        let done = t >= 1.0;
-        let (sx, sy, alpha) = if done {
-            (1.0, 1.0, 1.0)
-        } else {
-            let ease = 1.0 - (1.0 - t).powi(3);
-            if expanding {
-                let s = ease + 0.025 * (t * std::f32::consts::PI).sin() * (1.0 - t);
-                (0.88 + 0.12 * s, 0.38 + 0.62 * s, 0.55 + 0.45 * ease)
-            } else {
-                (1.10 - 0.10 * ease, 1.24 - 0.24 * ease, 0.72 + 0.28 * ease)
-            }
-        };
-        self.apply_capsule_transform(sx, sy, alpha, true);
-        if done {
-            self.morph_anim = None;
-        }
     }
 
     /// Overlay buttons under the pointer.

@@ -143,6 +143,7 @@ fn drain_worker_pending_is_non_blocking_and_respects_filters() {
     let shared = Arc::new(MsixWorkerShared {
         in_flight: AtomicBool::new(false),
         fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
         pending: Mutex::new(VecDeque::from([
             IslandNotification {
                 prayer_reminder: false,
@@ -165,7 +166,11 @@ fn drain_worker_pending_is_non_blocking_and_respects_filters() {
         ])),
     });
     let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
-    mirror.worker = Some(MsixWorker { tx, shared });
+    mirror.worker = Some(MsixWorker {
+        tx: Some(Arc::new(tx)),
+        shared,
+        join: None,
+    });
 
     let drained = mirror
         .drain_worker_pending(&settings, Instant::now())
@@ -226,12 +231,21 @@ fn duplicate_alerts_respect_cooldown() {
 #[test]
 fn poll_interval_backs_off_when_idle() {
     assert_eq!(
-        NotificationMirror::msix_poll_interval(true),
+        NotificationMirror::msix_poll_interval(true, false),
         MSIX_POLL_INTERVAL
     );
     assert_eq!(
-        NotificationMirror::msix_poll_interval(false),
+        NotificationMirror::msix_poll_interval(false, false),
         MSIX_POLL_IDLE_INTERVAL
+    );
+    // Event-driven detection only needs the slower safety net while idle.
+    assert_eq!(
+        NotificationMirror::msix_poll_interval(false, true),
+        MSIX_POLL_EVENT_FALLBACK
+    );
+    assert_eq!(
+        NotificationMirror::msix_poll_interval(true, true),
+        MSIX_POLL_INTERVAL
     );
     // While a toast is inside the island's display window the fast cadence holds.
     let settings = enabled_settings();
@@ -268,9 +282,109 @@ fn helpers_are_bounded() {
         filetime_ticks_to_unix((FILETIME_UNIX_OFFSET_SECS + 42) * 10_000_000),
         42
     );
-    let mut seen_ids = HashSet::new();
+    let mut seen_ids: VecDeque<u32> = VecDeque::new();
     for id in 0..500 {
         remember_seen_id(&mut seen_ids, id);
     }
     assert!(seen_ids.len() <= SEEN_ID_CAP);
+    // FIFO eviction: the newest ids survive, the oldest are dropped first
+    // (a wholesale clear would resurrect every still-visible toast).
+    assert!(seen_ids.contains(&499));
+    assert!(!seen_ids.contains(&0));
+}
+
+#[test]
+fn suspend_keeps_the_worker_and_its_baseline() {
+    let (tx, _rx) = sync_channel::<()>(1);
+    let shared = Arc::new(MsixWorkerShared {
+        in_flight: AtomicBool::new(false),
+        fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
+        pending: Mutex::new(VecDeque::new()),
+    });
+    let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
+    mirror.worker = Some(MsixWorker {
+        tx: Some(Arc::new(tx)),
+        shared: Arc::clone(&shared),
+        join: None,
+    });
+    mirror.last_msix_poll = Some(Instant::now());
+    mirror.recent.push_back(IslandNotification {
+        prayer_reminder: false,
+        id: 7,
+        app_name: "App".to_owned(),
+        title: "Old".to_owned(),
+        body: String::new(),
+        timestamp_unix: 0,
+        target_hwnd: 0,
+    });
+
+    mirror.suspend();
+
+    // The seen IDs live in the worker thread: the same worker must survive, or the first poll
+    // after resuming would seed itself with the toasts that arrived meanwhile.
+    let worker = mirror.worker.as_ref().expect("worker survives a suspend");
+    assert!(Arc::ptr_eq(&worker.shared, &shared));
+    assert!(mirror.recent().is_empty());
+    assert!(mirror.last_msix_poll.is_none(), "resume polls at once");
+}
+
+#[test]
+fn after_resume_only_recent_toasts_get_a_pill() {
+    let settings = enabled_settings();
+    let (tx, _rx) = sync_channel::<()>(1);
+    let shared = Arc::new(MsixWorkerShared {
+        in_flight: AtomicBool::new(false),
+        fallback_to_shell: AtomicBool::new(false),
+        event_driven: AtomicBool::new(false),
+        pending: Mutex::new(VecDeque::new()),
+    });
+    let mut mirror = NotificationMirror::with_mode(NotificationMirrorMode::MsixNative);
+    mirror.worker = Some(MsixWorker {
+        tx: Some(Arc::new(tx)),
+        shared: Arc::clone(&shared),
+        join: None,
+    });
+    let queue = |title: &str, timestamp_unix: u64| {
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .push_back(IslandNotification {
+                prayer_reminder: false,
+                id: 0,
+                app_name: "App".to_owned(),
+                title: title.to_owned(),
+                body: String::new(),
+                timestamp_unix,
+                target_hwnd: 0,
+            });
+    };
+    let titles = |mirror: &NotificationMirror| {
+        let titles: Vec<String> = mirror.recent().iter().map(|n| n.title.clone()).collect();
+        titles
+    };
+
+    mirror.suspend();
+    mirror.resume_at(10_000);
+
+    queue("an hour ago", 6_400);
+    queue("just too old", 9_994);
+    assert!(
+        mirror
+            .drain_worker_pending(&settings, Instant::now())
+            .is_none()
+    );
+    assert_eq!(titles(&mirror), ["an hour ago", "just too old"]);
+    assert!(
+        mirror.last_accept.is_none(),
+        "history does not start the fast cadence"
+    );
+
+    queue("during unlock", 9_995);
+    queue("still older", 9_000);
+    let pill = mirror.drain_worker_pending(&settings, Instant::now());
+    assert_eq!(pill.map(|n| n.title).as_deref(), Some("during unlock"));
+    assert_eq!(mirror.recent().len(), 4);
+    assert!(mirror.last_accept.is_some());
 }

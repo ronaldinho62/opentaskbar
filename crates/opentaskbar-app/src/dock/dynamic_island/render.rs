@@ -1,20 +1,62 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::single_match_else)]
-use crate::dock::dcomp::{
-    IslandClockDetail, IslandClockNoteEntry, IslandMediaDetail, IslandPrayerDetail,
-    IslandWeatherDetail, IslandWeatherForecastRow, SystemCardState,
-};
+use crate::dock::dcomp::SystemCardState;
 use crate::dock::dynamic_island::*;
 use opentaskbar_core::settings::{
     ClockDateLayout, SurfaceBackground, WidgetDensityMode, resolve_widget_density,
     widget_density_for,
 };
+
+/// Destroys a partially constructed island window unless construction finished.
+///
+/// Declared before the composition engine so Rust's reverse drop order releases
+/// the DirectComposition target before the HWND it is bound to.
+struct IslandWindowCleanup(HWND);
+
+impl IslandWindowCleanup {
+    fn disarm(&mut self) {
+        self.0 = std::ptr::null_mut();
+    }
+}
+
+impl Drop for IslandWindowCleanup {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // Construction can panic after the window object was published and
+            // then dropped; clearing GWLP_USERDATA first keeps WM_DESTROY from
+            // dereferencing freed memory.
+            // SAFETY: the guarded window was created on this thread.
+            unsafe {
+                set_window_long_ptr(self.0, GWLP_USERDATA, 0);
+                DestroyWindow(self.0);
+            }
+        }
+    }
+}
+
+/// Forced colours require an opaque system-colour capsule without a glass host.
+pub(super) fn island_glass_config(
+    settings: &DockSettings,
+    is_dark: bool,
+    top_flush: bool,
+    forced_colors: bool,
+) -> design::spatial_glass::SpatialGlassConfig {
+    if forced_colors {
+        return design::spatial_glass::SpatialGlassConfig::disabled(is_dark);
+    }
+    let (tint, rim) = island_theme_tint(settings);
+    design::spatial_glass::SpatialGlassConfig::from_settings(
+        settings,
+        settings.dynamic_island_background,
+        settings.dynamic_island_opacity,
+        is_dark,
+        top_flush,
+    )
+    .with_theme_tint(tint, rim)
+}
 
 impl DynamicIslandWindow {
     #[allow(clippy::too_many_arguments)] // explicit construction inputs keep the Win32 setup readable
@@ -58,6 +100,7 @@ impl DynamicIslandWindow {
         if hwnd.is_null() {
             return None;
         }
+        let mut cleanup = IslandWindowCleanup(hwnd);
         let hwnd_val = hwnd as usize;
         win32::configure_native_dock_hwnd(hwnd_val);
         // Own touch input: WM_TOUCH replaces the OS touch->mouse emulation and
@@ -77,9 +120,7 @@ impl DynamicIslandWindow {
                     "DynamicIsland DcompEngine init failed on {}: {err}",
                     monitor.device_name
                 ));
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
+                // `cleanup` owns the HWND and destroys it after this return.
                 return None;
             }
         };
@@ -121,15 +162,8 @@ impl DynamicIslandWindow {
         entrance_node.add_child(&details_node);
 
         let top_flush = settings.dynamic_island_style() == DynamicIslandStyle::Notch;
-        let (tint, rim) = island_theme_tint(settings);
-        let glass_cfg = design::spatial_glass::SpatialGlassConfig::from_settings(
-            settings,
-            settings.dynamic_island_background,
-            settings.dynamic_island_opacity,
-            is_dark,
-            top_flush,
-        )
-        .with_theme_tint(tint, rim);
+        let system_colors = win32::forced_window_colors();
+        let glass_cfg = island_glass_config(settings, is_dark, top_flush, system_colors.is_some());
         let spatial_glass = if glass_cfg.enabled {
             design::spatial_glass::SpatialGlassHost::attach(hwnd_val, false, glass_cfg)
         } else {
@@ -144,6 +178,7 @@ impl DynamicIslandWindow {
             settings: settings.clone(),
             settings_baseline: settings.clone(),
             is_dark,
+            system_colors,
             reload_msg,
             runtime,
             dcomp,
@@ -155,9 +190,12 @@ impl DynamicIslandWindow {
             wave_color: None,
             wave_rect: None,
             modal_paused: false,
+            suspended: false,
+            visibility_interval_ms: VISIBILITY_INTERVAL_MS,
             overlay_deadline: None,
             paused_overlay_ms: None,
             chrome_node,
+            chrome_surface: None,
             media_ambient,
             atmosphere_node,
             atmosphere_clip,
@@ -186,6 +224,7 @@ impl DynamicIslandWindow {
             hovered_btn: None,
             hovered_media_bar: false,
             media_scrub_ratio: None,
+            measured_card: None,
             system_card: None,
             slider_drag: None,
             pressed_quick: None,
@@ -194,8 +233,10 @@ impl DynamicIslandWindow {
             hovered_widget_sub: None,
             pressed_chip: None,
             hovered_action: None,
+            maximize_keyboard_focus: false,
             pressed_action: None,
             clock_selected_day: None,
+            clock_calendar: None,
             clock_hovered_day: None,
             clock_note_draft: String::new(),
             clock_note_input_focused: false,
@@ -209,10 +250,12 @@ impl DynamicIslandWindow {
             hide_last_tick: None,
             island: IslandState::new(widget_ids.clone()),
             details_node,
+            detail_surface: None,
             details_visible: false,
             detail_page_id: None,
             detail_spec: None,
             detail_layout: None,
+            detail_pack7: None,
             wheel_dedup: WheelDedup::default(),
             last_wheel_page: None,
             refresh_hz,
@@ -220,8 +263,10 @@ impl DynamicIslandWindow {
             fullscreen_cached: false,
             input_passthrough: false,
             page_keys: Vec::new(),
+            page_surfaces: Vec::new(),
             page_pos: Vec::new(),
             page_base: Vec::new(),
+            render_scratch: IslandRenderScratch::default(),
             window_bounds: None,
             chrome_key: String::new(),
             detail_key: String::new(),
@@ -248,21 +293,37 @@ impl DynamicIslandWindow {
             waveform_timer: false,
             minimal_text: None,
             minimal_is_lyric: false,
-            gulp_start: None,
             morph_anim: None,
+            maximized: false,
+            maximize_motion: opentaskbar_ui::motion::MotionChannel::new(
+                0.0,
+                maximize_spring_params(),
+            ),
+            maximize_last_tick: None,
             detail_transition: None,
+            accessible: AccessibleElements::default(),
         });
 
         let ptr = (&mut *boxed as *mut Self) as isize;
         unsafe {
             set_window_long_ptr(hwnd, GWLP_USERDATA, ptr);
-            SetTimer(hwnd, TIMER_VISIBILITY, 400, None);
+            SetTimer(hwnd, TIMER_VISIBILITY, VISIBILITY_INTERVAL_MS, None);
         }
         // The island lives on the dock UI thread: let the dock's `WH_MOUSE_LL`
         // hook route wheel notches here as well.
         crate::dock::register_island_wheel_hwnd(hwnd_val);
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            hwnd_val,
+            boxed.monitor.settings_id(),
+        );
+        crate::dock::widget_transfer::set_surface_bounds(
+            hwnd_val,
+            Some(boxed.resting_island_rect()),
+        );
 
         boxed.apply_internal(widget_ids, settings, is_dark);
+        cleanup.disarm();
         Some(boxed)
     }
 
@@ -274,8 +335,18 @@ impl DynamicIslandWindow {
         all_monitors: &[MonitorInfo],
         is_dark: bool,
     ) {
+        let display_key = monitor.settings_id().to_owned();
         self.monitor = monitor;
         self.all_monitors = all_monitors.to_vec();
+        crate::dock::widget_transfer::register_surface(
+            crate::dock::widget_transfer::WidgetTransferSurface::Island,
+            self.hwnd,
+            &display_key,
+        );
+        crate::dock::widget_transfer::set_surface_bounds(
+            self.hwnd,
+            Some(self.resting_island_rect()),
+        );
         // Settings reloads and display changes are the only events that can change
         // the refresh rate; never query it per animation frame.
         self.refresh_hz = win32::monitor_refresh_hz(&self.monitor.device_name);
@@ -332,6 +403,7 @@ impl DynamicIslandWindow {
             DEFAULT_WIDGET_ORDER,
         );
         widgets::island_productivity::split_worldclock_pages(&mut ordered, settings);
+        let mut ordered = self.runtime.get().expand_email_pages(&ordered);
 
         let mut saw_stocks = false;
         ordered.retain(|id| {
@@ -362,6 +434,11 @@ impl DynamicIslandWindow {
             self.current_page = page;
             self.focus_slot = slot;
             self.slide_anim = None;
+            if self.page_ids.is_empty() && (self.maximized || self.maximize_motion.active) {
+                self.maximized = false;
+                self.maximize_motion.jump(0.0);
+                self.maximize_last_tick = None;
+            }
         }
         // Keep the shared state machine's page view in sync without losing the
         // expanded flag: a settings reload must not silently collapse the island.
@@ -373,18 +450,16 @@ impl DynamicIslandWindow {
         self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
         self.position_window();
         self.render_all();
-        let vis_interval_ms = if settings.dynamic_island_auto_hide
-            || settings.dynamic_island_follow_mouse()
-            || self.idle_mode == DynamicIslandIdleMode::Closed
-            || (self.idle_mode == DynamicIslandIdleMode::Minimal
-                && self.closed_display == DynamicIslandClosedDisplay::Hidden)
-        {
-            120
-        } else {
-            400
-        };
-        unsafe {
-            SetTimer(self.hwnd as HWND, TIMER_VISIBILITY, vis_interval_ms, None);
+        self.visibility_interval_ms = self.desired_visibility_interval_ms();
+        if !self.suspended {
+            unsafe {
+                SetTimer(
+                    self.hwnd as HWND,
+                    TIMER_VISIBILITY,
+                    self.visibility_interval_ms,
+                    None,
+                );
+            }
         }
         self.refresh_visibility();
     }
@@ -406,18 +481,26 @@ impl DynamicIslandWindow {
             return;
         }
         let mut dirty = false;
-        for (node, key) in self.page_nodes.iter().zip(self.page_keys.iter_mut()) {
+        for ((node, key), surface) in self
+            .page_nodes
+            .iter()
+            .zip(self.page_keys.iter_mut())
+            .zip(self.page_surfaces.iter_mut())
+        {
             if !key.is_empty() && node.try_set_content(None).is_ok() {
                 key.clear();
+                *surface = None;
                 dirty = true;
             }
         }
         if !self.chrome_key.is_empty() && self.chrome_node.try_set_content(None).is_ok() {
             self.chrome_key.clear();
+            self.chrome_surface = None;
             dirty = true;
         }
         if !self.detail_key.is_empty() && self.details_node.try_set_content(None).is_ok() {
             self.detail_key.clear();
+            self.detail_surface = None;
             dirty = true;
         }
         if let Some(ambient) = self.media_ambient.as_deref_mut()
@@ -448,15 +531,12 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn glass_config(&self) -> design::spatial_glass::SpatialGlassConfig {
-        let (tint, rim) = island_theme_tint(&self.settings);
-        design::spatial_glass::SpatialGlassConfig::from_settings(
+        island_glass_config(
             &self.settings,
-            self.settings.dynamic_island_background,
-            self.settings.dynamic_island_opacity,
             self.is_dark,
             self.top_flush(),
+            self.system_colors.is_some(),
         )
-        .with_theme_tint(tint, rim)
     }
 
     pub(crate) fn apply_glass_config(&mut self) {
@@ -539,31 +619,26 @@ impl DynamicIslandWindow {
         match self.current_presentation() {
             Presentation::Full => {
                 if self.island.expanded {
-                    if let Some((_, _, card)) = self.active_system_card() {
+                    let base = if let Some((_, _, card)) = self.active_system_card() {
                         let available = self.monitor.height() as f32 / self.dpi();
-                        return (MEDIA_EXPANDED_HEADER_DIPS + card.expanded_height())
-                            .min(available.max(COMPACT_HEIGHT_DIPS));
+                        card_kit::system_card_height(card, self.detail_bottom_inset())
+                            .min(available.max(COMPACT_HEIGHT_DIPS))
+                    } else if let Some(height) = self.measured_height() {
+                        height
+                    } else {
+                        expanded_detail_height(
+                            self.current_widget_id(),
+                            self.width_dips,
+                            self.detail_bottom_inset(),
+                            self.clock_selected_day.is_some(),
+                        )
+                    };
+                    if self.maximized || self.maximize_motion.active {
+                        let target = maximized_height_dips(base, self.monitor.height(), self.dpi());
+                        let t = self.maximize_motion.value.clamp(0.0, 1.05);
+                        return (base + (target - base) * t).max(base);
                     }
-                    match self.current_widget_id().map(registry::canonical_widget_id) {
-                        Some("media") => MEDIA_EXPANDED_HEIGHT_DIPS,
-                        Some("clock") => {
-                            if self.clock_selected_day.is_some() {
-                                CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
-                            } else {
-                                CLOCK_EXPANDED_HEIGHT_DIPS
-                            }
-                        }
-                        Some("prayer") => CLOCK_EXPANDED_HEIGHT_DIPS,
-                        Some("weather") => WEATHER_EXPANDED_HEIGHT_DIPS,
-                        Some(id) if widgets::island_quotes::is_quote_page(id) => 344.0,
-                        Some(id) if is_dev_analytics_widget(id) => DEV_EXPANDED_HEIGHT_DIPS,
-                        Some("twitch" | "kick" | "social_youtube") => {
-                            island_live_expanded_height(self.width_dips, self.detail_bottom_inset())
-                        }
-                        Some(id) => widgets::island_productivity::expanded_height(id)
-                            .unwrap_or_else(|| policy::island_height_dips(true)),
-                        None => policy::island_height_dips(true),
-                    }
+                    base
                 } else {
                     policy::island_height_dips(false)
                 }
@@ -614,6 +689,7 @@ impl DynamicIslandWindow {
         self.dcomp.remove_all_children(&self.viewport_node.visual);
         self.page_nodes.clear();
         self.page_keys.clear();
+        self.page_surfaces.clear();
         self.page_pos.clear();
         self.page_base.clear();
         for _ in &self.page_ids {
@@ -621,6 +697,7 @@ impl DynamicIslandWindow {
                 self.dcomp.add_child(&self.viewport_node.visual, &node);
                 self.page_nodes.push(node);
                 self.page_keys.push(String::new());
+                self.page_surfaces.push(None);
                 self.page_pos.push((f32::NAN, f32::NAN));
                 self.page_base.push((0.0, 0.0));
             }
@@ -648,48 +725,7 @@ impl DynamicIslandWindow {
         let rt = runtime.get();
         self.page_ids
             .iter()
-            .map(|id| {
-                if widgets::island_quotes::is_quote_page(id) {
-                    let spec = rt.island_chip_spec(id, &self.settings, self.is_dark);
-                    return sanitize_width(
-                        self.dcomp.compact_island_chip_width(&spec).unwrap_or(216.0),
-                    );
-                }
-                // A live channel or a playing video sizes its pill to the measured content.
-                if widgets::LivePlatform::from_widget_id(id).is_some()
-                    && let Some(width) =
-                        self.dcomp
-                            .live_pill_width(&rt.chip_spec(id, &self.settings, self.is_dark))
-                {
-                    return sanitize_width(width);
-                }
-                if let Some(chip) = rt.productivity_chip(id, &self.settings) {
-                    return sanitize_width(widgets::island_productivity::compact_width(&chip));
-                }
-                if let Some(pill) = rt.island_system_pill(id, &self.settings) {
-                    return sanitize_width(self.dcomp.system_pill_width(&pill));
-                }
-                let width = if self.compact_widget(id) {
-                    let canonical = registry::canonical_widget_id(id);
-                    if matches!(canonical, "clock" | "dayprogress") {
-                        let spec = rt.chip_spec(id, &self.settings, self.is_dark);
-                        self.dcomp
-                            .compact_island_chip_width(&spec)
-                            .unwrap_or_else(|| {
-                                rt.widget_width_dips_with_settings(id, &self.settings)
-                            })
-                    } else {
-                        rt.widget_width_dips_for_density(
-                            id,
-                            &self.settings,
-                            widget_density_for(&self.settings, id),
-                        )
-                    }
-                } else {
-                    rt.widget_width_dips_with_settings(id, &self.settings)
-                };
-                sanitize_width(width)
-            })
+            .map(|id| measured_page_width(&self.dcomp, rt, id, &self.settings, self.is_dark))
             .collect()
     }
 
@@ -780,9 +816,39 @@ impl DynamicIslandWindow {
         )
     }
 
+    fn expanded_empty_card_width(&self) -> Option<f32> {
+        let id = self.current_widget_id()?;
+        if !card_kit::may_be_measured(id) {
+            return None;
+        }
+        let mut runtime = self.runtime;
+        let rt = runtime.get();
+        rt.ensure_local_store_for(registry::canonical_widget_id(id));
+        let spec = rt.island_detail_spec(id, &self.settings);
+        let empty = spec.empty.as_ref()?;
+        let open_full = spec.has_full_flyout
+            && has_real_widget_flyout(id)
+            && !spec.actions.iter().any(|a| a.id == "open_flyout");
+        let open_full_label = open_full
+            .then(|| opentaskbar_core::i18n::t(opentaskbar_core::i18n::Key::WidgetOpenDetails));
+        let labels: Vec<&str> = spec
+            .actions
+            .iter()
+            .map(|a| a.label.as_ref())
+            .chain(open_full_label)
+            .collect();
+        Some(card_kit::empty_card_width(&spec.title, empty, &labels))
+    }
+
     pub(crate) fn width_for_current_page(&self, widths: &[f32]) -> f32 {
         let limit = self.fixed_width_dips();
-        if self.island.expanded || !self.compact_layout() {
+        if self.island.expanded {
+            if let Some(width) = self.expanded_empty_card_width() {
+                return width.min(limit);
+            }
+            return limit;
+        }
+        if !self.compact_layout() {
             return limit;
         }
         compact_capsule_width(widths, &self.groups, self.strip_gap_dips(), limit)
@@ -859,8 +925,8 @@ impl DynamicIslandWindow {
     pub(crate) fn window_size_px(&self) -> (i32, i32) {
         let dpi = self.dpi();
         let (ox, oy) = self.origin_dips();
-        let w = ((self.capsule_width() + ox * 2.0) * dpi).ceil().max(1.0) as i32;
-        let h = ((self.height_dips() + oy + ox) * dpi).ceil().max(1.0) as i32;
+        let w = crate::dock::dcomp::surface_px(self.capsule_width() + ox * 2.0, dpi) as i32;
+        let h = crate::dock::dcomp::surface_px(self.height_dips() + oy + ox, dpi) as i32;
         (w, h)
     }
 
@@ -896,7 +962,8 @@ impl DynamicIslandWindow {
         {
             self.window_bounds = Some(bounds);
         }
-        self.update_viewport_clip();
+        let header = self.header_layout();
+        self.update_viewport_clip(&header);
         if self.slide_anim.is_none() && !self.is_dragging {
             self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
         }
@@ -907,9 +974,8 @@ impl DynamicIslandWindow {
     /// Flat page viewport clip: sliding chips are never diagonally cut by the
     /// capsule's rounded corners. Recomputed whenever control visibility changes
     /// so the clip always matches the layout used by the renderer and hit tester.
-    pub(crate) fn update_viewport_clip(&self) {
+    pub(crate) fn update_viewport_clip(&self, header: &IslandHeaderLayout) {
         let dpi = self.dpi();
-        let header = self.header_layout();
         DcompEngine::update_rounded_clip_rect(
             &self.viewport_clip,
             header.content_left * dpi,
@@ -924,8 +990,8 @@ impl DynamicIslandWindow {
     pub(crate) fn sync_glass_rect(&mut self) {
         let dpi = self.dpi();
         let (ox, oy) = self.origin_dips();
-        let w_px = (self.capsule_width() * dpi).ceil().max(1.0);
-        let h_px = (self.height_dips() * dpi).ceil().max(1.0);
+        let w_px = crate::dock::dcomp::surface_px(self.capsule_width(), dpi) as f32;
+        let h_px = crate::dock::dcomp::surface_px(self.height_dips(), dpi) as f32;
         let radius_px = self.corner_radius_dips() * dpi;
         let offset_y = -(self.hide_progress * self.hide_slide_px()).round();
         if let Some(ref mut glass) = self.spatial_glass {
@@ -983,22 +1049,6 @@ impl DynamicIslandWindow {
                 .is_some_and(|id| registry::canonical_widget_id(id) == "prayer")
     }
 
-    /// True while the active page is the Calendar widget in Full presentation.
-    pub(crate) fn is_calendar_page_active(&self) -> bool {
-        self.current_presentation() == Presentation::Full
-            && self
-                .current_widget_id()
-                .is_some_and(|id| registry::canonical_widget_id(id) == "calendar")
-    }
-
-    /// True while the active page is the Privacy Guard widget in Full presentation.
-    pub(crate) fn is_privacy_page_active(&self) -> bool {
-        self.current_presentation() == Presentation::Full
-            && self
-                .current_widget_id()
-                .is_some_and(|id| registry::canonical_widget_id(id) == "privacy")
-    }
-
     /// True while the expanded detail card is showing the dedicated Media layout,
     /// which already includes artwork, controls, and timeline so the header chip
     /// would only duplicate it.
@@ -1011,11 +1061,18 @@ impl DynamicIslandWindow {
             .is_some_and(is_dev_analytics_widget)
     }
 
+    /// Measured height of the current page's card, when its content sizes it.
+    pub(crate) fn measured_height(&self) -> Option<f32> {
+        let (id, height) = self.measured_card.as_ref()?;
+        (self.current_widget_id() == Some(id.as_str())).then_some(*height)
+    }
+
     /// True while an expanded detail card (Media, Clock, Weather, Prayer, or Dev/Analytics)
     /// owns its own full header content and hides the compact header chip to avoid duplication.
     pub(crate) fn unified_detail_expanded(&self) -> bool {
         self.island.expanded
             && (self.is_media_page_active()
+                || self.measured_height().is_some()
                 || self.is_clock_page_active()
                 || self.is_weather_page_active()
                 || self.is_prayer_page_active()
@@ -1059,11 +1116,71 @@ impl DynamicIslandWindow {
     /// Compact capsule content of an island page.
     pub(crate) fn island_chip_spec(&self, id: &str) -> WidgetChipSpec {
         let mut runtime = self.runtime;
-        let rt = runtime.get();
-        rt.productivity_chip(id, &self.settings).map_or_else(
-            || rt.island_chip_spec(id, &self.settings, self.is_dark),
-            WidgetChipSpec::IslandProductivity,
-        )
+        runtime
+            .get()
+            .island_chip_spec(id, &self.settings, self.is_dark)
+    }
+
+    /// Snapshot of island chip `index` for the cross-surface drag ghost. The
+    /// chip keeps the exact rect the strip laid out and the island's bare chrome.
+    pub(crate) fn widget_ghost_frame(
+        &self,
+        index: usize,
+    ) -> Option<crate::dock::widget_drag_ghost::WidgetGhostFrame> {
+        use crate::dock::widget_drag_ghost::{WidgetGhostContent, WidgetGhostFrame};
+
+        let id = self.page_ids.get(index)?;
+        let header = self.header_layout();
+        let mut runtime = self.runtime;
+        let pill = runtime.get().island_system_pill(id, &self.settings);
+        let content = match pill {
+            Some(pill) => WidgetGhostContent::SystemPill(pill),
+            None => WidgetGhostContent::Chip {
+                spec: self.island_chip_spec(id),
+                vertical: false,
+            },
+        };
+        // The page node is stretched to this rect (single Media/Weather pages
+        // fill the capsule), so the snapshot must use the rendered box.
+        let size_dips = self
+            .group_chip_rects(self.current_page, &header)
+            .into_iter()
+            .find(|(chip, _)| *chip == index)
+            .map_or_else(
+                || {
+                    (
+                        self.chip_widths
+                            .get(index)
+                            .copied()
+                            .unwrap_or(216.0)
+                            .max(1.0),
+                        header.chip_h.max(1.0),
+                    )
+                },
+                |(_, (left, top, right, bottom))| {
+                    ((right - left).max(1.0), (bottom - top).max(1.0))
+                },
+            );
+        Some(WidgetGhostFrame {
+            grab_offset_dips: (0.0, 0.0),
+            widget_id: crate::widgets::registry::canonical_widget_id(id).to_owned(),
+            content,
+            size_dips,
+            dpi: self.dpi(),
+            // `monitor.dpi_scale` is the raw scale here; `dpi()` already folds in
+            // the Island scale, so the ratio stays exactly that scale.
+            raw_dpi: self.monitor.dpi_scale.max(0.1),
+            fit: 1.0,
+            is_dark: self.is_dark,
+            skin: ChipChrome::Bare.into(),
+            border_rgb: self
+                .settings
+                .widget_border_color
+                .as_deref()
+                .and_then(design::parse_hex_rgb),
+            border_width_dips: self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32,
+            settings: self.settings.clone(),
+        })
     }
 
     /// Rebuilds the expanded System & Controls card; resizes the window when its
@@ -1074,6 +1191,15 @@ impl DynamicIslandWindow {
             .current_widget_id()
             .filter(|_| self.island.expanded)
             .map(str::to_owned);
+        self.measured_card = id
+            .clone()
+            .filter(|id| card_kit::may_be_measured(id))
+            .and_then(|id| {
+                let mut runtime = self.runtime;
+                let inputs = self.detail_inputs(0.0);
+                let height = build_detail_model(runtime.get(), &id, &inputs).measured_height?;
+                Some((id, height))
+            });
         self.system_card = id.and_then(|id| {
             let (spec, card) = self
                 .runtime
@@ -1098,7 +1224,7 @@ impl DynamicIslandWindow {
         let minutes_of_day = info.hour * 60 + info.minute;
         // Forced Colors (system High Contrast) removes every atmospheric sky in favor
         // of the system palette.
-        if crate::platform::win32::forced_colors_enabled() {
+        if self.system_colors.is_some() {
             return None;
         }
         if self.is_weather_page_active() {
@@ -1128,29 +1254,38 @@ impl DynamicIslandWindow {
                 .snapshot(&self.settings, std::time::Instant::now())
                 .mood;
             Some(AtmosphereScene::Caffeine { mood })
-        } else if self.is_calendar_page_active()
-            && let Some(mood) = crate::widgets::calendar::current_mood(&self.settings)
-        {
-            Some(AtmosphereScene::Calendar { mood })
-        } else if self.is_privacy_page_active() {
-            Some(AtmosphereScene::Privacy {
-                mood: self.runtime.get().privacy_mood(),
-            })
         } else {
             None
         }
     }
 
     /// Synchronizes the GPU-driven organic ambient mesh gradient behind Media
-    /// (cover art), Weather (condition palette), and Clock (24-hour sky palette),
+    /// (cover art), live pages (artwork or brand), Weather and Clock,
     /// plus the atmospheric particle/celestial Direct2D layer for Weather & Clock.
     pub(crate) fn sync_media_ambient(&mut self) {
         use crate::widgets::media_ambient::{
             AmbientModeInput, AmbientRenderMode, resolve_ambient_mode,
         };
+
+        // Artwork and atmospheric colours must not cover the system palette.
+        if self.system_colors.is_some() {
+            if let Some(ambient) = self.media_ambient.as_deref_mut() {
+                ambient.hide_and_pause();
+            }
+            self.stop_atmosphere();
+            return;
+        }
         let scene = self.current_atmosphere_scene();
         let is_media = self.is_visible && self.is_media_page_active();
-        if !is_media && scene.is_none() {
+        let live = self
+            .current_widget_id()
+            .filter(|id| {
+                self.is_visible
+                    && self.current_presentation() != Presentation::Overlay
+                    && widgets::LivePlatform::from_widget_id(id).is_some()
+            })
+            .and_then(|id| self.island_chip_spec(id).live_ambient());
+        if !is_media && scene.is_none() && live.is_none() {
             if let Some(ambient) = self.media_ambient.as_deref_mut() {
                 ambient.hide_and_pause();
             }
@@ -1158,7 +1293,9 @@ impl DynamicIslandWindow {
             return;
         }
 
-        let (palette, animate_mesh) = if is_media {
+        let (palette, animate_mesh) = if let Some(source) = live {
+            (Some(source.palette), source.playing)
+        } else if is_media {
             let pal = self.runtime.get().media_ambient_palette();
             let playing = self.runtime.get().is_media_playing();
             (pal, playing)
@@ -1192,32 +1329,14 @@ impl DynamicIslandWindow {
                 )),
                 false,
             )
-        } else if let Some(AtmosphereScene::Calendar { mood }) = scene {
-            let dark_family = self.is_dark
-                || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
-            (
-                Some(crate::dock::dynamic_island::calendar_ambient_palette(
-                    mood,
-                    dark_family,
-                )),
-                false,
-            )
-        } else if let Some(AtmosphereScene::Privacy { mood }) = scene {
-            let dark_family = self.is_dark
-                || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
-            (
-                Some(crate::dock::dynamic_island::privacy_ambient_palette(
-                    mood,
-                    dark_family,
-                )),
-                false,
-            )
         } else {
             (None, false)
         };
 
         let os_animations = crate::platform::win32::client_area_animations_enabled();
-        let base_mode = if is_media {
+        let base_mode = if live.is_some() {
+            live_ambient_mode(live, &self.settings, true, os_animations)
+        } else if is_media {
             resolve_ambient_mode(
                 &self.settings,
                 AmbientModeInput {
@@ -1264,33 +1383,37 @@ impl DynamicIslandWindow {
             SurfaceBackground::TrueBlack => 0.48,
             SurfaceBackground::None => 0.45,
         };
-        let mode = match base_mode {
-            AmbientRenderMode::Animated {
-                opacity,
-                cycle_secs,
-            } => AmbientRenderMode::Animated {
-                opacity: (opacity * surface_scale).clamp(0.14, 0.64),
-                cycle_secs,
-            },
-            AmbientRenderMode::Static { opacity } => AmbientRenderMode::Static {
-                opacity: (opacity * surface_scale).clamp(0.14, 0.64),
-            },
-            AmbientRenderMode::Disabled => AmbientRenderMode::Disabled,
+        // Live foregrounds already apply a contrast veil on both the pill and card.
+        let mode = if live.is_some() {
+            base_mode
+        } else {
+            match base_mode {
+                AmbientRenderMode::Animated {
+                    opacity,
+                    cycle_secs,
+                } => AmbientRenderMode::Animated {
+                    opacity: (opacity * surface_scale).clamp(0.14, 0.64),
+                    cycle_secs,
+                },
+                AmbientRenderMode::Static { opacity } => AmbientRenderMode::Static {
+                    opacity: (opacity * surface_scale).clamp(0.14, 0.64),
+                },
+                AmbientRenderMode::Disabled => AmbientRenderMode::Disabled,
+            }
         };
         let dpi = self.dpi();
-        let w_px = (self.capsule_width() * dpi).ceil().max(1.0);
-        let h_px = (self.height_dips() * dpi).ceil().max(1.0);
-        let radius_px = self.corner_radius_dips() * dpi;
-        let top_radius_px = if self.top_flush() { 0.0 } else { radius_px };
+        let w_px = crate::dock::dcomp::surface_px(self.capsule_width(), dpi) as f32;
+        let h_px = crate::dock::dcomp::surface_px(self.height_dips(), dpi) as f32;
+        let [left, top, right, bottom, top_radius_px, radius_px] = self.backdrop_clip(w_px, h_px);
         if let Some(ambient) = self.media_ambient.as_deref_mut() {
             ambient.sync_and_position_with_radii(
                 &self.dcomp,
                 palette,
                 mode,
-                0.0,
-                0.0,
-                w_px,
-                h_px,
+                left,
+                top,
+                right - left,
+                bottom - top,
                 top_radius_px,
                 radius_px,
             );
@@ -1304,6 +1427,25 @@ impl DynamicIslandWindow {
         } else {
             self.stop_atmosphere();
         }
+    }
+
+    /// `[left, top, right, bottom, top radius, bottom radius]` in pixels of the sky and
+    /// ambient clips: inside the capsule border, flush where a notch has none.
+    fn backdrop_clip(&self, w_px: f32, h_px: f32) -> [f32; 6] {
+        let dpi = self.dpi();
+        let inset = capsule_clip_inset_px(
+            self.settings.widget_border_thickness as f32,
+            dpi,
+            self.settings.dynamic_island_background,
+            self.glass_host_active(),
+        );
+        let radius = (self.corner_radius_dips() * dpi - inset).max(0.0);
+        let (top, top_radius) = if self.top_flush() {
+            (0.0, 0.0)
+        } else {
+            (inset, radius)
+        };
+        [inset, top, w_px - inset, h_px - inset, top_radius, radius]
     }
 
     pub(crate) fn stop_atmosphere(&mut self) {
@@ -1322,6 +1464,7 @@ impl DynamicIslandWindow {
     pub(crate) fn update_atmosphere_timer(&mut self, active_scene: bool) {
         let wanted = active_scene
             && self.is_visible
+            && !self.suspended
             && !self.flyout_open
             && !is_modal_flyout_active()
             && effective_animations_enabled(
@@ -1353,16 +1496,15 @@ impl DynamicIslandWindow {
         let dpi = self.dpi();
         let w = self.capsule_width();
         let h = self.height_dips();
-        let w_px = (w * dpi).ceil().max(1.0);
-        let h_px = (h * dpi).ceil().max(1.0);
-        let radius_px = self.corner_radius_dips() * dpi;
-        let top_radius_px = if self.top_flush() { 0.0 } else { radius_px };
+        let w_px = crate::dock::dcomp::surface_px(w, dpi) as f32;
+        let h_px = crate::dock::dcomp::surface_px(h, dpi) as f32;
+        let [left, top, right, bottom, top_radius_px, radius_px] = self.backdrop_clip(w_px, h_px);
         DcompEngine::update_rounded_clip_rect(
             &self.atmosphere_clip,
-            0.0,
-            0.0,
-            w_px,
-            h_px,
+            left,
+            top,
+            right,
+            bottom,
             top_radius_px,
             radius_px,
         );
@@ -1391,10 +1533,16 @@ impl DynamicIslandWindow {
         let h = self.height_dips();
         self.atmosphere.step(scene, w, h);
         self.render_atmosphere_frame(scene);
-        self.dcomp.commit();
+        self.dcomp.commit_if_dirty();
     }
 
     pub(crate) fn render_all(&mut self) {
+        // The resting rect, not the mid-slide one: a drop that lands while the
+        // island is still animating in must resolve where the user aimed.
+        crate::dock::widget_transfer::set_surface_bounds(
+            self.hwnd,
+            Some(self.resting_island_rect()),
+        );
         if !self.is_visible {
             // Hidden islands do zero rendering work; the keys stay stale until shown.
             return;
@@ -1402,12 +1550,15 @@ impl DynamicIslandWindow {
         self.refresh_system_card();
         let presentation = self.current_presentation();
         self.sync_presentation_nodes(presentation);
+        // One header layout serves the clip, the chrome and the page strip below.
+        let header = self.header_layout();
         // Keep the clip and page offsets in lockstep with the layout used for drawing.
-        self.update_viewport_clip();
+        self.update_viewport_clip(&header);
         if self.slide_anim.is_none() && !self.is_dragging {
-            self.slide_offset_px = -(self.current_page as f32) * self.viewport_width_px();
+            self.slide_offset_px =
+                -(self.current_page as f32) * header.content_width() * self.dpi();
         }
-        self.render_chrome();
+        self.render_chrome(&header);
         self.sync_media_ambient();
         match presentation {
             Presentation::Full => {
@@ -1415,7 +1566,7 @@ impl DynamicIslandWindow {
                     self.viewport_node.hide();
                 } else {
                     self.viewport_node.set_transform(1.0, 1.0, 0.0, 0.0);
-                    self.render_pages(true);
+                    self.render_pages(true, &header);
                 }
                 self.render_details();
             }
@@ -1424,62 +1575,79 @@ impl DynamicIslandWindow {
                 self.render_overlay();
             }
         }
+        // Mirrors the just-painted controls; shares their geometry snapshot.
+        self.sync_accessible();
         self.dcomp.commit_if_dirty();
     }
 }
 
 impl DynamicIslandWindow {
-    pub(crate) fn render_chrome(&mut self) -> bool {
+    pub(crate) fn render_chrome(&mut self, header: &IslandHeaderLayout) -> bool {
         let dpi = self.dpi();
-        let header = self.header_layout();
         let animating = self.slide_anim.is_some() || self.is_dragging;
-        let dividers: Vec<f32> = if animating || self.layout_mode() != DynamicIslandLayout::Strip {
-            Vec::new()
-        } else {
-            let rects = self.group_chip_rects(self.current_page, &header);
-            rects
-                .windows(2)
-                .map(|pair| {
+        let mut rects = std::mem::take(&mut self.render_scratch.page_rects);
+        self.render_scratch.dividers.clear();
+        if !animating && self.layout_mode() == DynamicIslandLayout::Strip {
+            let gap = self.strip_gap_dips();
+            self.group_chip_rects_into_with_gap(self.current_page, header, gap, &mut rects);
+            self.render_scratch
+                .dividers
+                .extend(rects.windows(2).map(|pair| {
                     let (_, left) = pair[0];
                     let (_, right) = pair[1];
                     (left.2 + right.0) * 0.5
-                })
-                .collect()
-        };
+                }));
+        }
+        self.render_scratch.page_rects = rects;
         let fill_rgb = island_fill_rgb(&self.settings, self.is_dark);
+        let system_colors = self.system_colors;
         let border_rgb = self
             .settings
             .widget_border_color
             .as_deref()
             .and_then(design::parse_hex_rgb)
-            .unwrap_or(if self.is_dark {
-                (0xff, 0xff, 0xff)
-            } else {
-                (0x18, 0x18, 0x1b)
-            });
+            .unwrap_or_else(|| design::active_palette(self.is_dark).border_rgb);
         let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
         let glass_host_active = self.glass_host_active();
         let presentation = self.current_presentation();
         let controls_visible = self.controls_visible();
         let show_pin = self.pin_visible();
         let waveform_active = self.waveform_timer && self.waveform_slot_visible();
+        let dir = opentaskbar_ui::direction::direction();
         self.wave_rect = if !waveform_active {
             None
         } else if presentation == Presentation::Minimal {
             let right = self.capsule_width() - (self.corner_radius_dips() * 0.55).clamp(10.0, 16.0);
             let h = self.height_dips();
-            Some((right - 22.0, h * 0.24, right, h * 0.76))
+            let (wl, wr) = opentaskbar_ui::direction::mirror_span(
+                dir,
+                0.0,
+                self.capsule_width(),
+                right - 22.0,
+                right,
+            );
+            Some((wl, h * 0.24, wr, h * 0.76))
         } else {
             let right = header.content_left - 2.0;
-            Some((
+            let (wl, wr) = opentaskbar_ui::direction::mirror_span(
+                dir,
+                0.0,
+                self.capsule_width(),
                 right - 22.0,
-                COMPACT_HEIGHT_DIPS * 0.28,
                 right,
+            );
+            Some((
+                wl,
+                COMPACT_HEIGHT_DIPS * 0.28,
+                wr,
                 COMPACT_HEIGHT_DIPS * 0.72,
             ))
         };
         if waveform_active {
-            let color = design::active_palette(self.is_dark).widget_accent;
+            let color = system_colors.map_or_else(
+                || design::active_palette(self.is_dark).widget_accent,
+                |(text, _)| text,
+            );
             if self.wave_color != Some(color)
                 && let Ok(surface) = self.dcomp.create_rounded_rect_surface(
                     8,
@@ -1503,7 +1671,8 @@ impl DynamicIslandWindow {
         } else {
             None
         };
-        let mut key = String::with_capacity(320);
+        let mut key = std::mem::take(&mut self.render_scratch.chrome_key);
+        key.clear();
         let _ = write!(
             key,
             "{presentation:?}|{controls_visible}|{show_pin}|{}|{}|{waveform_active}|{lyric_pill:?}|",
@@ -1511,7 +1680,7 @@ impl DynamicIslandWindow {
         );
         let _ = write!(
             key,
-            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{dividers:?}",
+            "{:.1}|{:.1}|{dpi}|{}|{:.3}|{:?}|{fill_rgb:?}|{}|{:.1}|{header:?}|{}|{}|{:?}|{:?}|{border_rgb:?}|{border_width:.2}|{glass_host_active}|{system_colors:?}|{:?}|{}|{}",
             self.capsule_width(),
             self.height_dips(),
             self.is_dark,
@@ -1523,8 +1692,12 @@ impl DynamicIslandWindow {
             self.island.expanded,
             self.hovered_btn,
             self.pressed_btn,
+            self.render_scratch.dividers,
+            self.maximized,
+            self.maximize_keyboard_focus,
         );
         if key == self.chrome_key {
+            self.render_scratch.chrome_key = key;
             return false;
         }
         let render = IslandChromeRender {
@@ -1532,21 +1705,27 @@ impl DynamicIslandWindow {
             height_dips: self.height_dips(),
             dpi,
             is_dark: self.is_dark,
+            system_colors,
             opacity: self.settings.dynamic_island_opacity as f32,
             background: self.settings.dynamic_island_background,
             fill_rgb,
             top_flush: self.top_flush(),
             radius_dips: self.corner_radius_dips(),
-            layout: &header,
+            layout: header,
             current_page: self.current_page,
             expanded: self.island.expanded,
-            hovered_btn: self.hovered_btn,
+            maximized: self.maximized,
+            hovered_btn: if self.maximize_keyboard_focus {
+                Some(IslandButton::Maximize)
+            } else {
+                self.hovered_btn
+            },
             pressed_btn: self.pressed_btn,
             controls_visible,
             border_rgb,
             border_width_dips: border_width,
             glass_host_active,
-            dividers_dips: &dividers,
+            dividers_dips: &self.render_scratch.dividers,
             show_pin,
             pinned: self.pinned,
             waveform_active,
@@ -1554,16 +1733,59 @@ impl DynamicIslandWindow {
             lyric_pill,
             bare: presentation == Presentation::Overlay,
         };
-        match self.dcomp.create_island_chrome_surface(&render) {
-            Ok(surf) => {
-                if self.chrome_node.try_set_content(Some(&surf)).is_err() {
-                    return false;
+        let rendered = match self
+            .dcomp
+            .create_island_chrome_surface_into(&mut self.chrome_surface, &render)
+        {
+            Ok(_) => {
+                let surface = self
+                    .chrome_surface
+                    .as_ref()
+                    .map(crate::dock::dcomp::OwnedSurface::surface);
+                match surface {
+                    Some(surface) if self.chrome_node.try_set_content(Some(surface)).is_ok() => {
+                        std::mem::swap(&mut self.chrome_key, &mut key);
+                        true
+                    }
+                    _ => false,
                 }
-                self.chrome_key = key;
-                true
             }
             Err(_) => false,
-        }
+        };
+        self.render_scratch.chrome_key = key;
+        rendered
+    }
+
+    /// Writes the resting chip rects (island DIPs, no slide offset) of one page
+    /// into `rects`, reusing its capacity across pages and renders.
+    pub(crate) fn group_chip_rects_into(
+        &self,
+        page: usize,
+        header: &IslandHeaderLayout,
+        rects: &mut Vec<(usize, DipRect)>,
+    ) {
+        self.group_chip_rects_into_with_gap(page, header, self.strip_gap_dips(), rects);
+    }
+
+    /// [`group_chip_rects_into`](Self::group_chip_rects_into) with the strip
+    /// gap resolved once by the caller (it is identical for every page, but
+    /// resolving it scans the widget density settings).
+    pub(crate) fn group_chip_rects_into_with_gap(
+        &self,
+        page: usize,
+        header: &IslandHeaderLayout,
+        gap: f32,
+        rects: &mut Vec<(usize, DipRect)>,
+    ) {
+        page_chip_rects_into(
+            &self.groups,
+            &self.chip_widths,
+            &self.page_ids,
+            page,
+            header,
+            gap,
+            rects,
+        );
     }
 
     /// Resting chip rects (island DIPs, no slide offset) of one page.
@@ -1572,55 +1794,18 @@ impl DynamicIslandWindow {
         page: usize,
         header: &IslandHeaderLayout,
     ) -> Vec<(usize, DipRect)> {
-        let Some(group) = self.groups.get(page) else {
-            return Vec::new();
-        };
-        let vp_w = header.content_width();
-        if group.len() == 1
-            && let Some(&idx) = group.first()
-            && self
-                .page_ids
-                .get(idx)
-                .is_some_and(|id| matches!(registry::canonical_widget_id(id), "media" | "weather"))
-        {
-            return vec![(
-                idx,
-                (
-                    header.content_left,
-                    header.chip_top,
-                    header.content_right,
-                    header.chip_top + header.chip_h,
-                ),
-            )];
-        }
-        let gap = self.strip_gap_dips();
-        let content_w = group_content_width(&self.chip_widths, group, gap);
-        let mut x = header.content_left + ((vp_w - content_w) * 0.5).max(0.0);
-        let top = header.chip_top;
-        group
-            .iter()
-            .map(|idx| {
-                let w = self
-                    .chip_widths
-                    .get(*idx)
-                    .copied()
-                    .map_or(96.0, sanitize_width)
-                    .min(vp_w);
-                let rect = (x, top, x + w, top + header.chip_h);
-                x += w + gap;
-                (*idx, rect)
-            })
-            .collect()
+        let mut rects = Vec::new();
+        self.group_chip_rects_into(page, header, &mut rects);
+        rects
     }
 
     /// Positions every page and (re)draws the visible ones. `redraw == false` only
     /// draws pages that were never drawn (adjacent pages entering a slide).
-    pub(crate) fn render_pages(&mut self, redraw: bool) -> bool {
+    pub(crate) fn render_pages(&mut self, redraw: bool, header: &IslandHeaderLayout) -> bool {
         if is_modal_flyout_active() {
             return false;
         }
         let dpi = self.dpi();
-        let header = self.header_layout();
         let vp_w_px = header.content_width() * dpi;
         let animating = self.slide_anim.is_some() || self.is_dragging;
         let border_rgb = self
@@ -1629,26 +1814,58 @@ impl DynamicIslandWindow {
             .as_deref()
             .and_then(design::parse_hex_rgb);
         let border_width = self.settings.widget_border_thickness.clamp(0.0, 8.0) as f32;
+        let transfer_source = crate::dock::widget_transfer::source();
+        let transfer_target = crate::dock::widget_transfer::target();
+        let target_slot = transfer_target
+            .as_ref()
+            .filter(|target| {
+                target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Island
+                    && target.hwnd == self.hwnd
+            })
+            .and_then(|target| target.insertion_index)
+            .and_then(|position| {
+                self.groups
+                    .get(self.current_page)
+                    .and_then(|group| group.get(position.min(group.len().saturating_sub(1))))
+                    .copied()
+            });
         let mut dirty = false;
-        let mut key = String::with_capacity(256);
+        let gap = self.strip_gap_dips();
+        let mut key = std::mem::take(&mut self.render_scratch.page_key);
+        let mut rects = std::mem::take(&mut self.render_scratch.page_rects);
         for page in 0..self.groups.len() {
-            let rects = self.group_chip_rects(page, &header);
+            self.group_chip_rects_into_with_gap(page, header, gap, &mut rects);
             let near =
                 page == self.current_page || (animating && page.abs_diff(self.current_page) <= 1);
             let page_base_px = (page as f32) * vp_w_px;
-            for (idx, (l, t, r, b)) in rects {
+            for &(idx, (l, t, r, b)) in &rects {
                 if idx >= self.page_nodes.len() {
                     continue;
                 }
                 let base = (l * dpi + page_base_px, (t * dpi).round());
                 self.page_base[idx] = base;
                 let pos = ((base.0 + self.slide_offset_px).round(), base.1);
+                let transfer_opacity = if transfer_source.as_ref().is_some_and(|source| {
+                    source.hwnd == self.hwnd
+                        && policy::same_widget_id(&source.widget_id, &self.page_ids[idx])
+                }) {
+                    0.55
+                } else if transfer_target.as_ref().is_some_and(|target| {
+                    target.surface == crate::dock::widget_transfer::WidgetTransferSurface::Island
+                        && target.hwnd == self.hwnd
+                }) {
+                    if target_slot == Some(idx) { 0.72 } else { 0.9 }
+                } else {
+                    1.0
+                };
+                self.page_nodes[idx].set_opacity(transfer_opacity);
                 if !near {
                     if !animating && !self.page_keys[idx].is_empty() {
                         if self.page_nodes[idx].try_set_content(None).is_err() {
                             continue;
                         }
                         self.page_keys[idx].clear();
+                        self.page_surfaces[idx] = None;
                         dirty = true;
                     }
                     // Off-screen pages stay parked; they are drawn when they slide in.
@@ -1661,12 +1878,6 @@ impl DynamicIslandWindow {
                 }
                 if redraw || self.page_keys[idx].is_empty() {
                     let id = &self.page_ids[idx];
-                    let spec = self.island_chip_spec(id);
-                    // No hover or press background effect on island chips
-                    // (maintainer call): hover and press stay tracked in
-                    // pointer handling for cursor feedback and click/swipe
-                    // dispatch, but the chip surface always renders idle.
-                    spec.write_cache_key(&mut key);
                     let (w, h) = (r - l, b - t);
                     if let Some(pill) = self.runtime.get().island_system_pill(id, &self.settings) {
                         key.clear();
@@ -1683,24 +1894,29 @@ impl DynamicIslandWindow {
                             if self.page_nodes[idx].try_set_content(Some(&surf)).is_err() {
                                 continue;
                             }
+                            self.page_surfaces[idx] = None;
                             self.page_keys[idx].clone_from(&key);
                             dirty = true;
                         }
                     } else {
-                        let spec = self
-                            .runtime
-                            .get()
-                            .chip_spec(id, &self.settings, self.is_dark);
+                        let spec = self.island_chip_spec(id);
                         // No hover or press background effect on island chips
                         // (maintainer call): hover and press stay tracked in
                         // pointer handling for cursor feedback and click/swipe
                         // dispatch, but the chip surface always renders idle.
                         let interaction = WidgetInteraction::Idle;
                         spec.write_cache_key(&mut key);
+                        if spec.can_follow_system_colors() {
+                            opentaskbar_ui::chip_spec::write_system_colors_key(
+                                &mut key,
+                                win32::forced_window_colors(),
+                            );
+                        }
                         let _ =
                             write!(key, "|{w:.1}|{h:.1}|{dpi}|{}|{interaction:?}", self.is_dark);
-                        if key != self.page_keys[idx]
-                            && let Ok(surf) = self.dcomp.create_widget_chip_surface_with_chrome(
+                        if key != self.page_keys[idx] {
+                            let surface_slot = &mut self.page_surfaces[idx];
+                            if let Ok(replaced) = self.dcomp.paint_widget_chip_surface(
                                 &spec,
                                 w,
                                 h,
@@ -1710,13 +1926,28 @@ impl DynamicIslandWindow {
                                 border_rgb,
                                 border_width,
                                 ChipChrome::Bare,
-                            )
-                        {
-                            if self.page_nodes[idx].try_set_content(Some(&surf)).is_err() {
-                                continue;
+                                &crate::dock::dcomp::ChipPaintData::Live,
+                                |engine, sw, sh, paint| {
+                                    crate::dock::dcomp::OwnedSurface::draw_into(
+                                        surface_slot,
+                                        engine,
+                                        sw,
+                                        sh,
+                                        paint,
+                                    )
+                                },
+                            ) {
+                                if replaced
+                                    && let Some(owned) = self.page_surfaces[idx].as_ref()
+                                    && self.page_nodes[idx]
+                                        .try_set_content(Some(owned.surface()))
+                                        .is_err()
+                                {
+                                    continue;
+                                }
+                                self.page_keys[idx].clone_from(&key);
+                                dirty = true;
                             }
-                            self.page_keys[idx].clone_from(&key);
-                            dirty = true;
                         }
                     }
                 }
@@ -1727,6 +1958,8 @@ impl DynamicIslandWindow {
                 }
             }
         }
+        self.render_scratch.page_key = key;
+        self.render_scratch.page_rects = rects;
         dirty
     }
 
@@ -1752,6 +1985,7 @@ impl DynamicIslandWindow {
         spec: widgets::IslandDetailSpec,
         card: &widgets::island_system::SystemCard,
     ) -> bool {
+        self.clock_calendar = None;
         let dpi = self.dpi();
         let bottom_inset = if self.groups.len() > 1 {
             DETAILS_BOTTOM_WITH_DOTS_DIPS
@@ -1765,7 +1999,8 @@ impl DynamicIslandWindow {
             self.height_dips(),
             bottom_inset,
         );
-        let mut key = String::with_capacity(512);
+        let mut key = std::mem::take(&mut self.render_scratch.detail_key);
+        key.clear();
         let _ = write!(
             key,
             "system|{id}|{card:?}|{:?}|{layout:?}|{dpi}|{}|{:?}|{:?}",
@@ -1787,6 +2022,7 @@ impl DynamicIslandWindow {
             ) {
                 Ok(surf) => {
                     if self.details_node.try_set_content(Some(&surf)).is_err() {
+                        self.render_scratch.detail_key = key;
                         return false;
                     }
                     let (shift_x, fade) = self.detail_transition_effect(std::time::Instant::now());
@@ -1798,7 +2034,7 @@ impl DynamicIslandWindow {
                         (layout.panel.1 * dpi).round(),
                     );
                     self.details_visible = true;
-                    self.detail_key = key;
+                    std::mem::swap(&mut self.detail_key, &mut key);
                 }
                 Err(_) => {
                     self.details_node.set_content(None);
@@ -1810,10 +2046,48 @@ impl DynamicIslandWindow {
             }
             dirty = true;
         }
+        self.render_scratch.detail_key = key;
         self.detail_page_id = Some(id);
         self.detail_spec = Some(spec);
         self.detail_layout = Some(layout);
+        self.detail_pack7 = None;
         dirty
+    }
+
+    /// Window geometry and interaction state the expanded card is built from.
+    fn detail_inputs(&self, height_dips: f32) -> DetailInputs<'_> {
+        DetailInputs {
+            settings: &self.settings,
+            is_dark: self.is_dark,
+            width_dips: self.width_dips,
+            height_dips,
+            maximized_progress: self.maximize_motion.value,
+            header_height_dips: self.header_height_dips(),
+            bottom_inset: self.detail_bottom_inset(),
+            scroll_offset: self.detail_scroll_offset,
+            notch_stats: self.notch_stats_expanded(),
+            allow_open_full: true,
+            copied_clip: self.copied_clip.map(|(entry, _)| entry),
+            media_scrub_ratio: self.media_scrub_ratio,
+            hovered_media_bar: self.hovered_media_bar
+                || self.detail_layout.as_ref().is_some_and(|layout| {
+                    layout.media.is_some() && self.hovered_action == Some(layout.buttons.len())
+                }),
+            clock: ClockDetailInputs {
+                selected_day: self.clock_selected_day,
+                note_draft: &self.clock_note_draft,
+                note_input_focused: self.clock_note_input_focused,
+                hovered_day: self.clock_hovered_day,
+                focused_day: if self.clock_note_input_focused {
+                    None
+                } else {
+                    self.focused_clock_day().map(|(_, _, day)| day)
+                },
+                hovered_drawer_target: self
+                    .clock_hovered_drawer_target
+                    .or_else(|| self.focused_clock_drawer()),
+            },
+        }
     }
 
     /// Expanded live detail card (rebuilt from `island_detail_spec` on every tick, cached
@@ -1829,530 +2103,71 @@ impl DynamicIslandWindow {
         if self.island.expanded
             && let Some(id) = self.current_widget_id().map(str::to_owned)
         {
-            let (mut spec, quotes) = match self
-                .runtime
-                .get()
-                .island_quotes(registry::canonical_widget_id(&id), &self.settings)
-            {
-                Some((spec, rows)) => (spec, Some(rows)),
-                None => (
-                    self.runtime.get().island_detail_spec(&id, &self.settings),
-                    None,
-                ),
-            };
             if self
                 .copied_clip
                 .is_some_and(|(_, at)| at.elapsed() >= COPIED_FLASH)
             {
                 self.copied_clip = None;
             }
-            let copied = self.copied_clip.map(|(entry, _)| entry);
-            spec.productivity = self
-                .runtime
-                .get()
-                .productivity_detail(&id, &self.settings, copied);
-            let open_full = spec.has_full_flyout && has_real_widget_flyout(&id);
-            let bottom_inset = self.detail_bottom_inset();
-            let canonical_id = registry::canonical_widget_id(&id);
-            let is_media = canonical_id == "media";
-            let is_clock = canonical_id == "clock";
-            let is_prayer = canonical_id == "prayer";
-            let is_weather = canonical_id == "weather";
-            let stats_detail = if self.notch_stats_expanded() {
-                spec.stats.as_ref()
-            } else {
-                None
-            };
-            let media_detail = if is_media {
-                let snap = self.runtime.get().media_snapshot();
-                let has_media = !snap.title.is_empty();
-                let pos_f64 = snap.effective_position_secs_f64().max(0.0);
-                let dur_f64 = snap.effective_duration_secs_f64().max(0.0);
-                let pos_secs = pos_f64.floor() as u64;
-                let dur_secs = dur_f64.round() as u64;
-                let (position_text, duration_text, progress) = if has_media && dur_f64 > 0.0 {
-                    if let Some(scrub) = self.media_scrub_ratio {
-                        let scrub = scrub.clamp(0.0, 1.0);
-                        let scrub_secs = (f64::from(scrub) * dur_f64).round() as u64;
-                        (
-                            format!("{}:{:02}", scrub_secs / 60, scrub_secs % 60),
-                            format!("{}:{:02}", dur_secs / 60, dur_secs % 60),
-                            Some(scrub),
-                        )
-                    } else {
-                        (
-                            format!("{}:{:02}", pos_secs / 60, pos_secs % 60),
-                            format!("{}:{:02}", dur_secs / 60, dur_secs % 60),
-                            // Fractional ratio: the bar must follow playback sub-second, not step
-                            // once per second.
-                            widgets::media_ext::island_progress_ratio(pos_f64, dur_f64),
-                        )
-                    }
-                } else {
-                    ("—".to_owned(), "—".to_owned(), None)
-                };
-                let cover_path = has_media
-                    .then(|| widgets::media_ext::find_cover_art(&snap.title, &snap.artist))
-                    .flatten();
-                Some(IslandMediaDetail {
-                    has_media,
-                    playing: snap.playing,
-                    position_text,
-                    duration_text,
-                    progress,
-                    can_seek: snap.can_seek,
-                    hovered: self.hovered_media_bar || self.media_scrub_ratio.is_some(),
-                    cover_pixels: snap.cover_pixels,
-                    cover_path,
-                    artwork_revision: snap.artwork_revision,
-                })
-            } else {
-                None
-            };
-            let prayer_detail = is_prayer.then(|| {
-                let dark_family = self.is_dark
-                    || self.settings.dynamic_island_background == SurfaceBackground::TrueBlack;
-                let pal = design::active_palette(dark_family);
-                let mut detail = IslandPrayerDetail {
-                    city: self.settings.prayer_city.clone(),
-                    accent: pal.accent,
-                    configured: self.settings.prayer_location().is_some(),
-                    ..Default::default()
-                };
-                if let Some(moment) = self.runtime.get().prayer_moment(&self.settings)
-                    && let Some(_cache) = self.runtime.get().prayer_cache(&self.settings)
-                {
-                    detail.day = loc::t(if moment.next_day_index == 0 {
-                        "Today"
-                    } else {
-                        "WeatherTomorrow"
-                    });
-                    detail.next_row = Some(moment.next.index());
-                    detail.current_row = moment.current_row_index;
-                    detail.progress = moment.progress;
-                    detail.accent = crate::dock::dynamic_island::prayer_ambient_palette(
-                        moment.period,
-                        dark_family,
-                    )
-                    .accent;
-                    detail.current = moment.progress.map_or_else(
-                        || moment.period.localized(),
-                        |v| format!("{} · {:.0}%", moment.period.localized(), v * 100.0),
-                    );
-                    detail.countdown = widgets::telemetry::prayer_remaining_text(
-                        &self.settings,
-                        moment.remaining_min,
-                    );
-                }
-                detail
-            });
-            let clock_detail = if is_clock {
-                let info = widgets::telemetry::local_clock_info();
-                let (time_text, _) = widgets::telemetry::format_clock(&info, &self.settings);
-                let weekday_text = widgets::telemetry::weekday_name(
-                    widgets::telemetry::weekday_of(info.year, info.month, info.day),
-                );
-                let culture = loc::language();
-                let date_text =
-                    widgets::telemetry::format_long_date(culture, info.year, info.month, info.day);
-                let month_year_label =
-                    widgets::telemetry::format_month_year(culture, info.year, info.month);
-                let (day_ratio, _, _, left_hrs) = widgets::telemetry::day_progress_metrics();
-                let day_progress_text = format!(
-                    "{} · {}",
-                    widgets::day_progress_percent_text(day_ratio),
-                    loc::t_fmt("DayProgressRemaining", &[&left_hrs.to_string()]),
-                );
-                let first_day = info.first_day_of_week % 7;
-                let weekday_headers = std::array::from_fn(|i| {
-                    widgets::telemetry::weekday_short_name((first_day + i as u32) % 7)
-                });
-                let days_in_mo = widgets::telemetry::days_in_month(info.year, info.month);
-                let mut noted_days_mask = 0u32;
-                let mut selected_day_notes = Vec::new();
-                self.clock_note_ids.clear();
-                {
-                    let book = self.runtime.get().reminders.book();
-                    for day in 1..=days_in_mo.min(31) {
-                        if book.has_on((info.year, info.month, day)) {
-                            noted_days_mask |= 1u32 << (day - 1);
-                        }
-                    }
-                    if let Some(sel) = self.clock_selected_day {
-                        for entry in book.on_day(sel).take(3) {
-                            self.clock_note_ids.push(entry.id);
-                            selected_day_notes.push(IslandClockNoteEntry {
-                                id: entry.id,
-                                text: entry.text.clone(),
-                                is_reminder: entry.kind == widgets::reminders::EntryKind::Reminder,
-                            });
-                        }
-                    }
-                }
-                let selected_day_heading = if let Some((sy, sm, sd)) = self.clock_selected_day {
-                    let wd = widgets::telemetry::weekday_of(sy, sm, sd);
-                    format!(
-                        "{sd} {} · {}",
-                        widgets::telemetry::month_name(sm),
-                        widgets::telemetry::weekday_name(wd),
-                    )
-                } else {
-                    String::new()
-                };
-                Some(IslandClockDetail {
-                    time_text,
-                    weekday_text,
-                    date_text,
-                    tz_label: info.tz_label,
-                    day_progress: day_ratio.clamp(0.0, 1.0),
-                    day_progress_text,
-                    month_year_label,
-                    weekday_headers,
-                    year: info.year,
-                    month: info.month,
-                    today_day: info.day,
-                    first_day_of_week: first_day,
-                    noted_days_mask,
-                    selected_day: self.clock_selected_day,
-                    selected_day_heading,
-                    selected_day_notes,
-                    note_draft: self.clock_note_draft.clone(),
-                    note_input_focused: self.clock_note_input_focused,
-                    note_placeholder: loc::t("CalendarAddNote"),
-                    note_empty_label: loc::t("StickyNotesNone"),
-                    note_add_label: loc::t("ReminderSave"),
-                    hovered_day: self.clock_hovered_day,
-                    hovered_close: self.clock_hovered_drawer_target
-                        == Some(ClockDrawerTarget::Close),
-                    hovered_input: self.clock_hovered_drawer_target
-                        == Some(ClockDrawerTarget::Input),
-                    hovered_add: self.clock_hovered_drawer_target == Some(ClockDrawerTarget::Add),
-                    hovered_delete_note: match self.clock_hovered_drawer_target {
-                        Some(ClockDrawerTarget::DeleteNote(idx)) => Some(idx),
-                        _ => None,
-                    },
-                })
-            } else {
-                None
-            };
-            let weather_detail = if is_weather {
-                let snap = self
-                    .runtime
-                    .get()
-                    .weather
-                    .lock()
-                    .ok()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let unit = widgets::weather_unit(&self.settings);
-                let (temp_text, feels_text, range_text) =
-                    widgets::weather_display(&snap, &self.settings);
-                let available = !snap.temp_c.is_empty();
-                let city_text = if snap.city.is_empty() {
-                    self.settings.weather_city.clone()
-                } else {
-                    snap.city.clone()
-                };
-                let condition_text = if snap.condition.is_empty() {
-                    loc::t("WeatherUnavailable")
-                } else {
-                    snap.condition.clone()
-                };
-                let today_range_text = if range_text.is_empty() {
-                    String::new()
-                } else {
-                    let mut parts = range_text.split('/');
-                    let hi = parts.next().map_or("", str::trim);
-                    let lo = parts.next().map_or("", str::trim);
-                    if !hi.is_empty() && !lo.is_empty() {
-                        format!("↑{hi} ↓{lo}")
-                    } else {
-                        range_text
-                    }
-                };
-                let feels_like_pill = if !available || feels_text.is_empty() {
-                    String::new()
-                } else {
-                    loc::t_fmt("WeatherFeelsLike", &[&feels_text])
-                };
-                let humidity_pill = if snap.humidity.is_empty() {
-                    String::new()
-                } else {
-                    format!("{} {}", loc::t("WeatherHumidity"), snap.humidity)
-                };
-                let wind_pill = snap.formatted_wind(unit);
-
-                // Compute global min/max across forecast days for proportional thermal bars.
-                let mut span_min = f64::INFINITY;
-                let mut span_max = f64::NEG_INFINITY;
-                for &(hi, lo) in snap.forecast_hi_lo_c.iter().take(3) {
-                    if let Some(v) = lo {
-                        span_min = span_min.min(v);
-                    }
-                    if let Some(v) = hi {
-                        span_max = span_max.max(v);
-                    }
-                }
-                let span = if span_min.is_finite() && span_max.is_finite() {
-                    (span_max - span_min).max(1.0)
-                } else {
-                    1.0
-                };
-                let forecast: Vec<IslandWeatherForecastRow> = snap
-                    .forecast_days
-                    .iter()
-                    .take(3)
-                    .enumerate()
-                    .map(|(i, (day, _, raw_range))| {
-                        let kind = snap.forecast_kinds.get(i).copied().unwrap_or(snap.kind);
-                        let (hi_c, lo_c) = snap
-                            .forecast_hi_lo_c
-                            .get(i)
-                            .copied()
-                            .unwrap_or((None, None));
-                        let (low_text, high_text) = match (lo_c, hi_c) {
-                            (Some(lo), Some(hi)) => (
-                                widgets::telemetry::format_temperature(lo, unit),
-                                widgets::telemetry::format_temperature(hi, unit),
-                            ),
-                            _ => {
-                                let mut parts = raw_range.split('/');
-                                let hi = parts.next().map_or("—", str::trim).to_owned();
-                                let lo = parts.next().map_or("—", str::trim).to_owned();
-                                (lo, hi)
-                            }
-                        };
-                        let (bar_start, bar_end) = match (lo_c, hi_c) {
-                            (Some(lo), Some(hi)) if span_min.is_finite() => (
-                                ((lo - span_min) / span) as f32,
-                                ((hi - span_min) / span) as f32,
-                            ),
-                            _ => (0.15, 0.85),
-                        };
-                        IslandWeatherForecastRow {
-                            day: day.clone(),
-                            kind,
-                            low_text,
-                            high_text,
-                            bar_start,
-                            bar_end,
-                        }
-                    })
-                    .collect();
-
-                Some(IslandWeatherDetail {
-                    available,
-                    kind: snap.kind,
-                    temp_text: if available {
-                        temp_text
-                    } else {
-                        "—".to_owned()
-                    },
-                    city_text,
-                    condition_text,
-                    today_range_text,
-                    feels_like_pill,
-                    humidity_pill,
-                    wind_pill,
-                    forecast_title: loc::t("WeatherForecast3Days"),
-                    forecast,
-                })
-            } else {
-                None
-            };
-            let layout = if let Some(rows) = &quotes {
-                island_quote_layout(
-                    self.width_dips,
-                    self.height_dips(),
-                    bottom_inset,
-                    rows.len(),
-                    spec.actions.len() + usize::from(open_full),
-                    self.detail_scroll_offset,
-                )
-            } else if let Some(detail) = &spec.productivity {
-                island_productivity_layout(
-                    self.width_dips,
-                    self.height_dips(),
-                    bottom_inset,
-                    detail,
-                )
-            } else if let Some(stats) = stats_detail {
-                let process_count = match &stats.processes {
-                    widgets::IslandStatsProcesses::Ready(rows) => rows.len(),
-                    widgets::IslandStatsProcesses::Loading
-                    | widgets::IslandStatsProcesses::Empty
-                    | widgets::IslandStatsProcesses::Unavailable => 0,
-                };
-                island_notch_stats_detail_layout(
-                    self.width_dips,
-                    self.height_dips(),
-                    stats.metrics.len(),
-                    process_count,
-                    process_count == 0,
-                    self.detail_scroll_offset,
-                )
-            } else if let Some(live) = spec.live.as_ref() {
-                island_live_detail_layout(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    self.height_dips(),
-                    bottom_inset,
-                    live.link.is_some(),
-                    spec.actions.len(),
-                )
-            } else if is_media {
-                island_media_detail_layout(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    MEDIA_EXPANDED_HEIGHT_DIPS,
-                    bottom_inset,
-                )
-            } else if is_clock {
-                let drawer_count = clock_detail
-                    .as_ref()
-                    .and_then(|c| c.selected_day.map(|_| c.selected_day_notes.len()));
-                let total_h = if drawer_count.is_some() {
-                    CLOCK_EXPANDED_HEIGHT_DIPS + CLOCK_NOTES_DRAWER_HEIGHT_DIPS
-                } else {
-                    CLOCK_EXPANDED_HEIGHT_DIPS
-                };
-                island_clock_detail_layout_with_notes(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    total_h,
-                    bottom_inset,
-                    drawer_count,
-                )
-            } else if is_prayer {
-                island_clock_detail_layout(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    CLOCK_EXPANDED_HEIGHT_DIPS,
-                    bottom_inset,
-                )
-            } else if is_weather {
-                island_weather_detail_layout(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    WEATHER_EXPANDED_HEIGHT_DIPS,
-                    bottom_inset,
-                    weather_detail.as_ref().map_or(0, |w| w.forecast.len()),
-                )
-            } else if spec.dev.is_some() {
-                island_dev_detail_layout(
-                    self.width_dips,
-                    MEDIA_EXPANDED_HEADER_DIPS,
-                    DEV_EXPANDED_HEIGHT_DIPS,
-                    bottom_inset,
-                    spec.actions.len().min(3) + usize::from(open_full),
-                )
-            } else {
-                island_detail_layout_with_bottom_inset(
-                    self.width_dips,
-                    self.header_height_dips(),
-                    self.height_dips(),
-                    bottom_inset,
-                    spec.rows.len(),
-                    spec.actions.len().min(3) + usize::from(open_full),
-                )
-            };
-            if let Some(scroll_offset) =
-                layout.notch_stats.as_ref().map(|stats| stats.scroll_offset)
-            {
-                self.detail_scroll_offset = scroll_offset;
-            } else if let Some((_, max_scroll)) = layout.quote_viewport {
-                self.detail_scroll_offset = self.detail_scroll_offset.min(max_scroll);
-            }
-            let mut key = String::with_capacity(512);
-            let _ = write!(
-                key,
-                "detail|{id}|{spec:?}|{open_full}|{layout:?}|{dpi}|{}|{}|{:?}|{:?}",
-                self.is_dark,
-                self.glass_host_active(),
-                self.hovered_action,
-                self.pressed_action,
-            );
-            if let Some(rows) = &quotes {
-                let _ = write!(key, "|{rows:?}");
-            }
-            if let Some(ref media) = media_detail {
-                let _ = write!(
-                    key,
-                    "|media={}|{}|{}|{}|{:?}|{}|{}|{}",
-                    media.has_media,
-                    media.playing,
-                    media.position_text,
-                    media.duration_text,
-                    media.progress.map(|p| (p * 200.0).round() as u32),
-                    media.artwork_revision,
-                    media.hovered,
-                    media.can_seek,
-                );
-            }
-            if let Some(detail) = &prayer_detail {
-                let _ = write!(key, "|{detail:?}");
-            }
-            if let Some(ref clock) = clock_detail {
-                let _ = write!(
-                    key,
-                    "|clock={}|{}|{}|{}|{}|{}-{}-{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
-                    clock.time_text,
-                    clock.date_text,
-                    clock.tz_label,
-                    clock.day_progress_text,
-                    (clock.day_progress * 200.0).round() as u32,
+            let glass_host_active = self.glass_host_active();
+            let inputs = self.detail_inputs(self.height_dips());
+            let mut runtime = self.runtime;
+            let model = build_detail_model(runtime.get(), &id, &inputs);
+            self.clock_calendar = model.clock.as_ref().map(|clock| {
+                (
                     clock.year,
                     clock.month,
-                    clock.today_day,
-                    clock.first_day_of_week,
-                    clock.noted_days_mask,
-                    clock.selected_day,
-                    clock.selected_day_notes,
-                    clock.note_draft,
-                    clock.note_input_focused,
-                    clock.hovered_day,
-                    self.clock_hovered_drawer_target,
-                );
+                    widgets::telemetry::CalendarGridInfo::new(
+                        clock.year,
+                        clock.month,
+                        clock.first_day_of_week,
+                    ),
+                )
+            });
+            if model.clock.is_some() {
+                self.clock_note_ids.clone_from(&model.clock_note_ids);
             }
-            if let Some(ref weather) = weather_detail {
-                let _ = write!(
-                    key,
-                    "|weather={}|{:?}|{}|{}|{}|{}|{}",
-                    weather.available,
-                    weather.kind,
-                    weather.temp_text,
-                    weather.city_text,
-                    weather.condition_text,
-                    weather.today_range_text,
-                    weather.forecast.len(),
-                );
-            }
+            self.detail_scroll_offset = model.clamp_scroll(self.detail_scroll_offset);
+            let mut key = std::mem::take(&mut self.render_scratch.detail_key);
+            key.clear();
+            model.write_cache_key(
+                &mut key,
+                &id,
+                dpi,
+                self.is_dark,
+                glass_host_active,
+                self.hovered_action,
+                self.pressed_action,
+                self.clock_hovered_drawer_target,
+            );
             let mut dirty = false;
             if key != self.detail_key {
-                let mut shown = spec.clone();
-                shown.rows.truncate(if is_prayer { 6 } else { 4 });
-                shown.actions.truncate(3);
-                let label = loc::t("WidgetOpenDetails");
-                let render = IslandDetailRender {
-                    spec: &shown,
-                    layout: &layout,
+                let shown = model.shown_spec();
+                let label = loc::t(loc::Key::WidgetOpenDetails);
+                let render = model.render(
+                    &shown,
+                    label,
                     dpi,
-                    is_dark: self.is_dark,
-                    glass_host_active: self.glass_host_active(),
-                    hovered_button: self.hovered_action,
-                    pressed_button: self.pressed_action,
-                    open_full_label: &label,
-                    media: media_detail.as_ref(),
-                    prayer: prayer_detail.as_ref(),
-                    clock: clock_detail.as_ref(),
-                    weather: weather_detail.as_ref(),
-                    stats: stats_detail,
-                    quotes: quotes.as_deref(),
-                    live: shown.live.as_ref(),
-                };
-                match self.dcomp.create_island_detail_surface(&render) {
-                    Ok(surf) => {
-                        if self.details_node.try_set_content(Some(&surf)).is_err() {
+                    self.is_dark,
+                    self.system_colors,
+                    self.hovered_action,
+                    self.pressed_action,
+                );
+                match self
+                    .dcomp
+                    .create_island_detail_surface_into(&mut self.detail_surface, &render)
+                {
+                    Ok(_) => {
+                        let surface = self
+                            .detail_surface
+                            .as_ref()
+                            .map(crate::dock::dcomp::OwnedSurface::surface);
+                        let Some(surface) = surface else {
+                            self.render_scratch.detail_key = key;
+                            return false;
+                        };
+                        if self.details_node.try_set_content(Some(surface)).is_err() {
+                            self.render_scratch.detail_key = key;
                             return false;
                         }
                         let (shift_x, fade) =
@@ -2361,11 +2176,11 @@ impl DynamicIslandWindow {
                         self.details_node.set_transform(
                             1.0,
                             1.0,
-                            (layout.panel.0 * dpi).round() + shift_x,
-                            (layout.panel.1 * dpi).round(),
+                            (model.layout.panel.0 * dpi).round() + shift_x,
+                            (model.layout.panel.1 * dpi).round(),
                         );
                         self.details_visible = true;
-                        self.detail_key = key;
+                        std::mem::swap(&mut self.detail_key, &mut key);
                     }
                     Err(_) => {
                         self.details_node.set_content(None);
@@ -2377,25 +2192,32 @@ impl DynamicIslandWindow {
                 }
                 dirty = true;
             }
+            self.render_scratch.detail_key = key;
             self.detail_page_id = Some(id);
-            self.detail_spec = Some(spec);
-            self.detail_layout = Some(layout);
+            self.detail_spec = Some(model.spec);
+            self.detail_layout = Some(model.layout);
+            self.detail_pack7 = model.pack7;
             return dirty;
         }
 
         self.detail_page_id = None;
+        self.clock_calendar = None;
         self.detail_spec = None;
         self.detail_layout = None;
+        self.detail_pack7 = None;
         if self.page_ids.is_empty() {
-            let key = format!("empty|{:.1}|{dpi}|{}", self.width_dips, self.is_dark);
+            let mut key = std::mem::take(&mut self.render_scratch.detail_key);
+            key.clear();
+            let _ = write!(key, "empty|{:.1}|{dpi}|{}", self.width_dips, self.is_dark);
             if key == self.detail_key {
+                self.render_scratch.detail_key = key;
                 return false;
             }
-            let label = loc::t("DynamicIslandEmpty");
+            let label = loc::t(loc::Key::DynamicIslandEmpty);
             let text_w = (self.width_dips - 28.0).max(80.0);
             let text_h = COMPACT_HEIGHT_DIPS - 10.0;
             if let Ok(text) = self.dcomp.create_widget_text_surface(
-                &label,
+                label,
                 None,
                 text_w,
                 text_h,
@@ -2403,6 +2225,7 @@ impl DynamicIslandWindow {
                 self.is_dark,
             ) {
                 if self.details_node.try_set_content(Some(&text)).is_err() {
+                    self.render_scratch.detail_key = key;
                     return false;
                 }
                 self.details_node.set_opacity(1.0);
@@ -2413,7 +2236,7 @@ impl DynamicIslandWindow {
                     (5.0 * dpi).round(),
                 );
                 self.details_visible = true;
-                self.detail_key = key;
+                std::mem::swap(&mut self.detail_key, &mut key);
             } else {
                 self.details_node.set_content(None);
                 self.details_node.set_opacity(0.0);
@@ -2421,6 +2244,7 @@ impl DynamicIslandWindow {
                 self.details_visible = false;
                 self.detail_key.clear();
             }
+            self.render_scratch.detail_key = key;
             return true;
         }
         if self.detail_key.as_str() == "hidden" {
@@ -2438,4 +2262,78 @@ impl DynamicIslandWindow {
         "hidden".clone_into(&mut self.detail_key);
         true
     }
+}
+
+/// Collapsed width of one island page, measured on the chip the island paints.
+pub(crate) fn measured_page_width(
+    engine: &DcompEngine,
+    runtime: &widgets::WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+    is_dark: bool,
+) -> f32 {
+    if widgets::island_quotes::is_quote_page(id) {
+        let spec = runtime.island_chip_spec(id, settings, is_dark);
+        return sanitize_width(engine.compact_island_chip_width(&spec).unwrap_or(216.0));
+    }
+    // A live channel or a playing video sizes its pill to the measured content.
+    if widgets::LivePlatform::from_widget_id(id).is_some()
+        && let Some(width) = live_page_width(engine, runtime, id, settings, is_dark)
+    {
+        return sanitize_width(width);
+    }
+    if let Some(chip) = runtime.productivity_chip(id, settings) {
+        if let widgets::island_productivity::ProductivityChip::Awake { countdown, mood } = &chip {
+            return sanitize_width(engine.dock_awake_width_for_text(
+                *mood,
+                countdown,
+                COMPACT_HEIGHT_DIPS,
+                widgets::island_productivity::compact_width(&chip),
+            ));
+        }
+        return sanitize_width(widgets::island_productivity::compact_width(&chip));
+    }
+    if let Some(pill) = runtime.island_system_pill(id, settings) {
+        return sanitize_width(engine.system_pill_width(&pill));
+    }
+    let canonical = registry::canonical_widget_id(id);
+    if opentaskbar_ui::chip_spec::is_content_sized_count_widget(canonical)
+        || !settings.ai_widget_style(id).appearance.is_original()
+    {
+        let spec = runtime.island_chip_spec(id, settings, is_dark);
+        if let Some(width) = engine.dock_count_chip_width(&spec) {
+            return sanitize_width(width);
+        }
+    }
+    let width = if resolve_widget_density(settings, id) == WidgetDensityMode::Compact {
+        if matches!(
+            canonical,
+            "clock" | "dayprogress" | "weekprogress" | "monthprogress" | "yearprogress"
+        ) {
+            let spec = runtime.chip_spec(id, settings, is_dark);
+            engine
+                .compact_island_chip_width(spec.unstyled())
+                .unwrap_or_else(|| runtime.island_width_dips(id, settings))
+        } else {
+            runtime.island_width_dips_for_density(id, settings, widget_density_for(settings, id))
+        }
+    } else {
+        runtime.island_width_dips(id, settings)
+    };
+    sanitize_width(width)
+}
+
+/// Width of a live channel page, measured on the chip the island paints. The dock look
+/// of the widget has other content and must not size it.
+pub(crate) fn live_page_width(
+    engine: &DcompEngine,
+    runtime: &widgets::WidgetRuntime,
+    id: &str,
+    settings: &DockSettings,
+    is_dark: bool,
+) -> Option<f32> {
+    let spec = runtime.island_chip_spec(id, settings, is_dark);
+    engine
+        .live_pill_width(&spec)
+        .or_else(|| engine.dock_count_chip_width(&spec))
 }

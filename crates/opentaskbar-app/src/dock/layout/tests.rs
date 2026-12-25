@@ -1,8 +1,7 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::unchecked_time_subtraction)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::manual_string_new, clippy::uninlined_format_args)]
 use super::*;
+use opentaskbar_core::settings::QuickSettingsGroup;
 use serde_json::json;
 
 fn monitor() -> MonitorInfo {
@@ -39,7 +38,7 @@ fn vertical_dock_flag_defaults_true_and_can_be_disabled() {
 fn side_edges_swap_along_and_cross_axes() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -49,7 +48,7 @@ fn side_edges_swap_along_and_cross_axes() {
     assert_eq!(rect, (12, 190, 60, 700));
     let rect = window_rect_for_edge(
         DockEdge::Right,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -118,7 +117,7 @@ fn vertical_widget_cells_keep_the_reference_38_by_60_dip_geometry() {
 fn bottom_edge_stays_bottom_and_honours_position() {
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Right,
         600.0,
         60.0,
@@ -128,7 +127,7 @@ fn bottom_edge_stays_bottom_and_honours_position() {
     assert_eq!(rect, (1920 - 600 - 12, 1020, 600, 60));
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        monitor(),
+        &monitor(),
         DockPosition::Left,
         600.0,
         60.0,
@@ -154,7 +153,7 @@ fn display_dock_scale_composes_with_dpi_without_scaling_physical_origin() {
 
     let rect = window_rect_for_edge(
         DockEdge::Bottom,
-        MonitorInfo {
+        &MonitorInfo {
             dpi_scale: dock_scale,
             ..display.clone()
         },
@@ -174,7 +173,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let bottom = window_rect_for_edge(
         DockEdge::Bottom,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -185,7 +184,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let left = window_rect_for_edge(
         DockEdge::Left,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -196,7 +195,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 
     let right = window_rect_for_edge(
         DockEdge::Right,
-        display.clone(),
+        &display,
         DockPosition::Center,
         600.0,
         60.0,
@@ -210,7 +209,7 @@ fn display_dock_scale_preserves_each_dock_edge_geometry() {
 fn full_width_side_dock_fills_monitor_height() {
     let rect = window_rect_for_edge(
         DockEdge::Left,
-        monitor(),
+        &monitor(),
         DockPosition::Center,
         700.0,
         60.0,
@@ -219,14 +218,6 @@ fn full_width_side_dock_fills_monitor_height() {
     );
     assert_eq!(rect.1, 12);
     assert_eq!(rect.3, 1080 - 24);
-}
-
-#[test]
-fn scale_origin_bounce_and_hide_follow_edge() {
-    assert_eq!(icon_scale_origin(DockEdge::Bottom), (0.5, 1.0));
-    assert_eq!(icon_scale_origin(DockEdge::Right), (0.5, 0.5));
-    assert!(hide_offset(DockEdge::Left, 60.0) < 0.0);
-    assert!(hide_offset(DockEdge::Bottom, 60.0) > 0.0);
 }
 
 #[test]
@@ -257,15 +248,9 @@ fn show_desktop_strip_and_edge_trigger_follow_edge() {
     assert_eq!(bottom, (1910, 1014, 10, 66));
     let left = show_desktop_strip_rect(DockEdge::Left, m.clone(), 10.0, 40.0, 1.0);
     assert_eq!(left, (0, 1070, 40, 10));
-    assert!(is_at_edge_trigger(DockEdge::Left, m.clone(), 3, 500, 1.0));
-    assert!(is_at_edge_trigger(
-        DockEdge::Bottom,
-        m.clone(),
-        900,
-        1078,
-        1.0
-    ));
-    assert!(!is_at_edge_trigger(DockEdge::Right, m, 900, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Left, &m, 3, 500, 1.0));
+    assert!(is_at_edge_trigger(DockEdge::Bottom, &m, 900, 1078, 1.0));
+    assert!(!is_at_edge_trigger(DockEdge::Right, &m, 900, 500, 1.0));
 }
 
 #[test]
@@ -273,32 +258,6 @@ fn side_dock_height_clamps_to_available_space() {
     let h = side_dock_height_dips(5, 38.0, 12.0, true, 900.0);
     assert!(h > 38.0 * 5.0);
     assert_eq!(side_dock_height_dips(30, 38.0, 12.0, false, 900.0), 900.0);
-}
-
-#[test]
-fn shell_overlay_and_fullscreen_filters() {
-    assert!(is_shell_overlay_class("XamlExplorerHostIslandWindow"));
-    assert!(is_shell_overlay_class("Shell_TrayWnd"));
-    assert!(!is_shell_overlay_class("Notepad"));
-    // Windows 10/11 Start surfaces must never count as overlapping app windows.
-    assert!(is_shell_overlay_class("Windows.UI.Core.CoreWindow"));
-    assert!(is_shell_overlay_class("StartMenuSizingFrame"));
-    assert!(is_shell_overlay_class("Shell_LightDismissOverlay"));
-    // A random UWP CoreWindow is not a shell overlay until its host PID/exe
-    // is validated by `win32_ex::is_shell_overlay`.
-    assert!(is_shell_overlay_class_for_host(
-        "Windows.UI.Core.CoreWindow",
-        true
-    ));
-    assert!(!is_shell_overlay_class_for_host(
-        "Windows.UI.Core.CoreWindow",
-        false
-    ));
-    assert!(is_shell_overlay_class_for_host("Shell_TrayWnd", false));
-    assert!(!is_shell_overlay_class_for_host("Notepad", true));
-    let m = monitor();
-    assert!(is_full_screen_on_monitor((0, 0, 1920, 1080), m.clone(), 2));
-    assert!(!is_full_screen_on_monitor((100, 0, 1820, 1080), m, 2));
 }
 
 #[test]
@@ -321,6 +280,161 @@ fn win_key_gate_rejects_injected_and_modified_taps() {
     assert!(win_key_modifier_pressed(LLKHF_ALTDOWN, 0, 0));
     assert!(win_key_modifier_pressed(0, -32768, 0));
     assert!(win_key_modifier_pressed(0, 0, -1));
+}
+
+#[test]
+fn reconcile_pointer_recovers_a_swallowed_mouse_leave() {
+    use PointerReconcile::{Leave, None as Nothing, RearmTracking};
+
+    // Pointer left while a modal loop owned the window procedure: the lost
+    // WM_MOUSELEAVE must still end the hover and clear the tracking flag.
+    assert_eq!(reconcile_pointer_action(true, true, true), Leave);
+    // Hover state was already empty, but tracking stayed set: also leave.
+    assert_eq!(reconcile_pointer_action(false, true, true), Leave);
+    // Pointer still over the dock: the one-shot leave notification was
+    // consumed by the modal loop, so re-arm it instead of dropping tracking.
+    assert_eq!(reconcile_pointer_action(true, true, false), RearmTracking);
+    assert_eq!(reconcile_pointer_action(false, true, false), RearmTracking);
+    // Nothing tracked: no work.
+    assert_eq!(reconcile_pointer_action(false, false, true), Nothing);
+    assert_eq!(reconcile_pointer_action(false, false, false), Nothing);
+}
+
+#[test]
+fn win_slot_latch_suppresses_only_the_held_digit() {
+    let bit = win_slot_latch_bit;
+    assert_eq!(bit(u32::from(b'D')), 0, "non-digits never latch");
+    assert_eq!(bit(0x31), 1 << 1);
+    let mut latch = 0u16;
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    // A dispatched digit repeats until its key-up.
+    latch |= bit(0x31);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    // Another digit is still a fresh press (multi-digit chords).
+    assert!(!win_slot_is_repeat(latch, 0x32));
+    latch |= bit(0x32);
+    assert!(win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+    // Key-up releases exactly one digit.
+    latch &= !bit(0x31);
+    assert!(!win_slot_is_repeat(latch, 0x31));
+    assert!(win_slot_is_repeat(latch, 0x32));
+}
+
+#[test]
+fn show_desktop_win_d_interception_policy() {
+    const D: u32 = 0x44;
+    let event = |mode, vk: u32, phase, injected, win_held, modifier| ShowDesktopShortcutEvent {
+        mode,
+        vk,
+        d_vk: D,
+        phase,
+        injected,
+        win_held,
+        modifier,
+    };
+    use ShowDesktopKeyPhase::{Down, Repeat, Up};
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, WindowsDefault};
+    use ShowDesktopShortcutAction::{Dispatch, Pass, SwallowRepeat};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    // Native mode never owns the key.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(WindowsDefault, D, Down, false, true, false)),
+        Pass
+    );
+    // Both Win sides are equivalent: only the held modifier matters.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, false)),
+        Dispatch
+    );
+    // Other keys, key-ups, injected events and chords with a modifier pass.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, 0x45, Down, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Up, false, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, true, true, false)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, true, true)),
+        Pass
+    );
+    assert_eq!(
+        show_desktop_shortcut_decide(event(MonitorUnderCursor, D, Down, false, false, false)),
+        Pass
+    );
+    // Auto-repeat of an owned press is swallowed without dispatching again.
+    assert_eq!(
+        show_desktop_shortcut_decide(event(ActiveWindowMonitor, D, Repeat, false, true, false)),
+        SwallowRepeat
+    );
+}
+
+#[test]
+fn show_desktop_win_d_targets_the_configured_monitor() {
+    use ShowDesktopMode::{ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault};
+    use opentaskbar_core::settings::ShowDesktopMode;
+
+    assert_eq!(show_desktop_shortcut_target(WindowsDefault, 1, 2), None);
+    assert_eq!(show_desktop_shortcut_target(Unknown, 1, 2), None);
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 1, 2),
+        Some(1)
+    );
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 2),
+        Some(2)
+    );
+    // No eligible active window: the cursor monitor is the fallback.
+    assert_eq!(
+        show_desktop_shortcut_target(ActiveWindowMonitor, 1, 0),
+        Some(1)
+    );
+    // Unresolvable positions stay 0: the receiving dock uses its own monitor.
+    assert_eq!(
+        show_desktop_shortcut_target(MonitorUnderCursor, 0, 0),
+        Some(0)
+    );
+}
+
+#[test]
+fn show_desktop_sessions_are_restored_only_when_interception_stops() {
+    use opentaskbar_core::settings::ShowDesktopMode::{
+        ActiveWindowMonitor, MonitorUnderCursor, Unknown, WindowsDefault,
+    };
+
+    // Leaving interception strands our minimized windows behind native Win+D.
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        ActiveWindowMonitor,
+        WindowsDefault
+    ));
+    assert!(show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        Unknown
+    ));
+    // Sessions stay reachable while interception continues.
+    assert!(!show_desktop_mode_change_needs_restore(
+        MonitorUnderCursor,
+        ActiveWindowMonitor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        MonitorUnderCursor
+    ));
+    assert!(!show_desktop_mode_change_needs_restore(
+        WindowsDefault,
+        WindowsDefault
+    ));
 }
 
 #[test]
@@ -605,6 +719,72 @@ fn no_overlap_max_scale_never_exceeds_configured() {
 }
 
 #[test]
+fn no_overlap_max_scale_handles_small_peaks_and_non_finite_values() {
+    // Regression test for #653: peaks in (1.0, 1.08) previously inverted
+    // clamp(1.08, configured_max) and panicked on hover.
+    for peak in [1.01_f32, 1.04, 1.07, 1.08] {
+        let result = compute_no_overlap_max_scale(45.0, 38.0, peak);
+        assert!(result.is_finite());
+        assert!((1.0..=peak).contains(&result));
+    }
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+        assert_eq!(compute_no_overlap_max_scale(45.0, 38.0, invalid), 1.0);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_survives_a_peak_below_the_default_floor() {
+    // #653: `(1.0 + delta).clamp(1.08, configured_max)` ters sınırlarla
+    // panikliyordu: configured_max 1.0..1.08 aralığındayken min > max olur
+    // (MagnifySize 101..107). Her değer sonlu ve [1.0, configured_max]
+    // içinde kalmalı.
+    for configured in [1.001, 1.01, 1.05, 1.079, 1.08] {
+        let max = compute_no_overlap_max_scale(45.0, 38.0, configured);
+        assert!(max.is_finite(), "{configured} -> {max}");
+        assert!((1.0..=configured).contains(&max), "{configured} -> {max}");
+        // Aynı tepe değeri hover bütçesi yolundan (capture_expansion_budget ->
+        // compute_effective_max_scale -> compute_no_overlap_max_scale) da
+        // paniklememeli.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(budget.effective_max_scale.is_finite());
+        assert!(budget.effective_max_scale <= configured);
+    }
+}
+
+#[test]
+fn no_overlap_max_scale_follows_the_real_magnify_size_setting() {
+    // #653 REV-MAG-001: drive the hover budget from the real `MagnifySize`
+    // setting instead of a hand-picked `configured_max`, so a broken
+    // setting -> peak mapping fails here too.
+    let mut settings = DockSettings::default();
+    for percent in 101..=107 {
+        settings.icon_animations.magnify_size = Some(percent);
+        let configured = crate::dock::slots::profile_max_scale_with_animations(
+            &settings,
+            &settings.icon_animations.sanitized(),
+        );
+        assert!(
+            (configured - percent as f32 / 100.0).abs() < 1e-6,
+            "{percent} -> {configured}"
+        );
+        assert!(configured < 1.08, "{percent} -> {configured}");
+        // No panic is the primary check: the old inverted clamp panicked for
+        // every peak in (1.0, 1.08). The budget must stay within the peak.
+        let budget = capture_expansion_budget(40.0, 34.0, configured, 500.0, 100.0, 0.0, 2.0);
+        assert!(
+            budget.effective_max_scale.is_finite(),
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+        assert!(
+            budget.effective_max_scale <= configured,
+            "{percent} -> {}",
+            budget.effective_max_scale
+        );
+    }
+}
+
+#[test]
 fn expansion_budget_is_continuous_under_overflow() {
     assert_eq!(free_expansion(100.0, 20.0, 0.0), 80.0);
     assert!((free_expansion(100.0, 20.0, 10.0) - 70.5).abs() < 0.001);
@@ -612,23 +792,6 @@ fn expansion_budget_is_continuous_under_overflow() {
     let budget = capture_expansion_budget(40.0, 34.0, 1.5, 500.0, 100.0, 0.0, 1.35);
     assert!(budget.effective_max_scale <= 1.35);
     assert!(compute_effective_max_scale(40.0, 34.0, 1.5, 0.0) <= 1.5);
-}
-
-#[test]
-fn spring_step_settles_without_overshoot() {
-    let mut value = 1.0;
-    let mut velocity = 0.0;
-    for _ in 0..120 {
-        let (v, vel, settled) = step_spring(value, 1.5, velocity, 1.0 / 60.0, 1.5);
-        value = v;
-        velocity = vel;
-        if settled {
-            break;
-        }
-    }
-    assert!((value - 1.5).abs() < 0.01);
-    assert!(value <= 1.52);
-    assert_eq!(compute_target_scale(1000.0, 100.0, 1.5), 1.0);
 }
 
 #[test]
@@ -715,15 +878,28 @@ fn every_spring_preset_settles_exactly_within_120_frames() {
 
 #[test]
 fn scalar_spring_damping_regimes_and_frame_rate_independence() {
-    // Critically damped presets approach from below without overshoot.
+    // Critically damped presets approach from below without overshoot. The
+    // auto-hide tuck keeps that regime; the reveal is the shared under-damped
+    // `Fluid` tuning and crosses a mid-range target slightly.
     let (mut value, mut vel) = (0.0, 0.0);
+    let mut peak = 0.0_f32;
     for _ in 0..120 {
-        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_TUCK);
         assert!(value <= 0.5, "{value}");
         if !moving {
             break;
         }
     }
+    assert_eq!((value, vel), (0.5, 0.0));
+    let (mut value, mut vel) = (0.0, 0.0);
+    for _ in 0..120 {
+        let moving = step_scalar_spring(&mut value, &mut vel, 0.5, 1.0 / 60.0, SPRING_HIDE_REVEAL);
+        peak = peak.max(value);
+        if !moving {
+            break;
+        }
+    }
+    assert!(peak > 0.501, "Fluid reveal must overshoot: {peak}");
     assert_eq!((value, vel), (0.5, 0.0));
     // The release preset is under-damped: it overshoots, then comes back.
     let (mut value, mut vel) = (0.8, 0.0);
@@ -946,62 +1122,12 @@ fn cubic_ease_out_clamps_and_ignores_nan() {
 }
 
 #[test]
-fn magnification_zone_guards() {
-    assert!(is_pointer_over_non_magnified_zone(
-        DockEdge::Bottom,
-        4.0,
-        15.0,
-        500.0
-    ));
-    assert!(!is_pointer_over_non_magnified_zone(
-        DockEdge::Bottom,
-        100.0,
-        15.0,
-        500.0
-    ));
-    assert!(is_native_shell_button("START"));
-    assert!(!is_native_shell_button("app:chrome"));
-    assert!(is_axis_in_non_magnified_rest_span(
-        DockEdge::Left,
-        5.0,
-        0.0,
-        900.0,
-        20.0,
-        800.0
-    ));
-    assert!(use_hover_icon(true, true, true));
-    assert!(!use_hover_icon(true, false, true));
-}
-
-#[test]
 fn ordering_insertion_has_hysteresis() {
     let slots = [(0.0, 40.0), (49.0, 40.0), (98.0, 40.0)];
     assert_eq!(insertion_index(&slots, 60.0, -1, 0.0), 1);
     assert_eq!(insertion_index(&slots, 60.0, 2, 5.0), 1);
     assert_eq!(insertion_index(&slots, 40.0, 2, 5.0), 1);
     assert_eq!(insertion_index(&slots, 20.0, 0, 0.0), 0);
-}
-
-#[test]
-fn ordering_slide_and_pinned_groups() {
-    assert_eq!(slide_for(1, 0, 2, 40.0), -40.0);
-    assert_eq!(slide_for(0, 2, 0, 40.0), 40.0);
-    assert_eq!(slide_for(1, 1, 2, 40.0), 0.0);
-    let mut settings = DockSettings::default();
-    settings
-        .extra
-        .insert("ShowSearchButton".into(), json!(true));
-    settings
-        .extra
-        .insert("ShowTaskViewButton".into(), json!(true));
-    let order = ["app:b", "bin", "app:a"].map(str::to_owned);
-    let applied = apply_pinned_groups(&order, &settings);
-    assert_eq!(
-        applied,
-        [
-            "start", "search", "taskview", "app:b", "app:a", "tray", "bin"
-        ]
-    );
 }
 
 #[test]
@@ -1236,20 +1362,6 @@ fn quoted_arguments_follow_windows_argv_rules() {
 }
 
 #[test]
-fn tray_pin_identity_supports_guid_uid_path_and_wildcard() {
-    let guid = parse_tray_pin_key("guid:{AAAA}");
-    assert!(tray_pin_matches(&guid, "{aaaa}", 0, "x"));
-    let uid = parse_tray_pin_key("uid:42|{BBBB}");
-    assert!(tray_pin_matches(&uid, "", 42, "x"));
-    let path = parse_tray_pin_key("path:C:\\Apps\\X.exe");
-    assert_eq!(path.kind, TrayPinKeyKind::Path);
-    assert!(tray_pin_matches(&path, "", 0, "c:\\apps\\x.exe"));
-    let wildcard = parse_tray_pin_key("path:*trayicon*");
-    assert_eq!(wildcard.kind, TrayPinKeyKind::Wildcard);
-    assert!(tray_pin_matches(&wildcard, "", 0, "custom trayicon host"));
-}
-
-#[test]
 fn stack_preview_badge_and_drop_rules() {
     let cells = folder_stack_preview_cells(10);
     assert_eq!(cells.len(), 8);
@@ -1320,18 +1432,6 @@ fn cubic_ease_and_auto_hide_guard() {
         false,
         false
     ));
-}
-
-#[test]
-fn keyboard_navigation_and_hover_panel_policy() {
-    assert_eq!(keyboard_next_index(None, 3, false), Some(0));
-    assert_eq!(keyboard_next_index(None, 3, true), Some(2));
-    assert_eq!(keyboard_next_index(Some(2), 3, false), None);
-    assert_eq!(focus_return_target(true, Some(2)), Some(2));
-    assert!(escape_closes_transient(false, true, false));
-    assert!(!hover_panel_stays_open(349, true, false, false));
-    assert!(hover_panel_stays_open(350, false, true, false));
-    assert!(!hover_panel_stays_open(500, true, true, true));
 }
 
 #[test]
@@ -1441,37 +1541,6 @@ fn animation_request_rate_limit_decision_table() {
 
 /// Pure decision table for the animation toggle / VSync chain:
 /// (in-app toggle, focus mode, motion pending) -> tick allowed.
-#[test]
-fn animation_toggle_decision_table_and_tick_counter() {
-    let table = [
-        (true, false, true, true),   // normal fisheye/spring/bounce
-        (true, false, false, false), // at rest: producer parks (0 CPU)
-        (true, true, true, false), // focus mode suppresses motion (reference EffectiveAnimationsEnabled)
-        (false, false, true, false), // toggle off: no VSync wake-ups
-        (false, true, true, false),
-    ];
-    for (enabled, focus_mode, moving, expected) in table {
-        let effective = effective_animations_enabled(enabled, focus_mode);
-        assert_eq!(
-            vsync_tick_allowed(effective, moving),
-            expected,
-            "animations_enabled={enabled} focus_mode={focus_mode} moving={moving}"
-        );
-    }
-
-    // 190 ms slide at a 60 Hz VSync cadence gets ~11 ticks.
-    assert_eq!(
-        animation_tick_count(Duration::from_millis(190), Duration::from_millis(16)),
-        11
-    );
-    // Disabled animations: producer never wakes, so no ticks are accumulated.
-    let effective = effective_animations_enabled(false, false);
-    assert!(!vsync_tick_allowed(effective, true));
-    assert_eq!(
-        animation_tick_count(Duration::from_secs(5), Duration::from_millis(16)),
-        312
-    );
-}
 
 #[test]
 fn resolve_motion_policy_combines_app_focus_and_os_preference() {
@@ -1626,18 +1695,6 @@ fn vsync_repost_is_single_shot() {
 #[test]
 fn window_snapshot_and_widget_refresh_are_throttled() {
     let now = Instant::now();
-    assert!(window_snapshot_due(None, false, now));
-    assert!(!window_snapshot_due(None, true, now));
-    assert!(!window_snapshot_due(
-        Some(now - Duration::from_millis(100)),
-        false,
-        now
-    ));
-    assert!(window_snapshot_due(
-        Some(now - WINDOW_SNAPSHOT_MIN_INTERVAL),
-        false,
-        now
-    ));
     assert!(widget_refresh_due(None, now));
     assert!(!widget_refresh_due(
         Some(now - Duration::from_millis(20)),
@@ -1659,7 +1716,7 @@ fn creation_event_arms_a_bounded_follow_up_chain() {
     let first = chain.arm(false).expect("creation must arm a follow-up");
     assert!(chain.is_active());
     assert!(first <= Duration::from_millis(100));
-    assert!(first < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(first < Duration::from_millis(750));
 
     // The sequence terminates: each completion yields the next delay, then None.
     let mut delays = vec![first];
@@ -1753,13 +1810,18 @@ fn suspended_dock_arms_no_creation_follow_up() {
 }
 
 #[test]
-fn creation_follow_up_bypasses_poll_throttle_but_poll_keeps_it() {
-    // Event-driven follow-ups request scans explicitly; only the periodic poll
-    // must respect the 750 ms window snapshot throttle.
+fn creation_follow_up_requests_scans_explicitly() {
+    // Event-driven follow-ups request scans explicitly; the periodic path is
+    // the only one that waits for the reconciliation deadline.
     let now = Instant::now();
-    let fresh = Some(now - Duration::from_millis(10));
-    assert!(!window_snapshot_due(fresh, false, now));
-    assert!(!window_snapshot_due(Some(now), true, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(10)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
@@ -1928,9 +1990,6 @@ fn content_alignment_and_gesture_toggles_are_decided_by_policy() {
         content_alignment_offset(300.0, 500.0, DockContentAlignment::Center),
         (0.0, 0.0)
     );
-    assert!(use_hover_icon(true, true, true));
-    assert!(!use_hover_icon(true, false, true));
-    assert!(!use_hover_icon(true, true, false));
 }
 
 #[test]
@@ -2096,43 +2155,6 @@ fn mirror_dock_overrides_light_strip_but_not_single_monitor_policy() {
     assert_eq!(
         secondary_dock_layout(&settings, false),
         SecondaryLayout::PrimaryDock
-    );
-}
-
-#[test]
-fn critically_damped_hover_spring_never_overshoots() {
-    let (k, c) = fisheye_spring_params(true);
-    assert_eq!(k, HOVER_SPRING_STIFFNESS);
-    assert!((c - 2.0 * k.sqrt()).abs() < 1e-4);
-    let (release_k, release_c) = fisheye_spring_params(false);
-    assert!(release_k < k);
-    assert!((release_c - critical_damping(release_k)).abs() < 1e-4);
-
-    // Rising towards 1.5: never above the target.
-    let (mut scale, mut velocity) = (1.0_f32, 0.0_f32);
-    for _ in 0..240 {
-        let (next, v, _) = step_spring_with(scale, 1.5, velocity, 1.0 / 120.0, 1.5, k, c);
-        assert!(next <= 1.5 + 1e-4, "overshoot to {next}");
-        scale = next;
-        velocity = v;
-    }
-    assert!((scale - 1.5).abs() < 0.01);
-    // Decaying back to rest: never below 1.0 and settles.
-    let mut settled = false;
-    for _ in 0..240 {
-        let (next, v, done) =
-            step_spring_with(scale, 1.0, velocity, 1.0 / 120.0, 1.5, release_k, release_c);
-        assert!(next >= 1.0);
-        scale = next;
-        velocity = v;
-        settled |= done;
-    }
-    assert!(settled);
-    assert_eq!(scale, 1.0);
-    // The legacy entry point keeps its parameters.
-    assert_eq!(
-        step_spring(1.2, 1.0, 0.0, 0.016, 1.5),
-        step_spring_with(1.2, 1.0, 0.0, 0.016, 1.5, SPRING_STIFFNESS, SPRING_DAMPING)
     );
 }
 
@@ -2538,108 +2560,101 @@ fn wheel_twins_from_hook_and_window_fire_once() {
     ));
 }
 
-#[test]
-fn widget_order_is_canonical_and_case_insensitive() {
-    let ids = ["clock", "stats", "audio", "media"];
-    let order = vec!["Audio".to_owned(), "SystemStats".to_owned()];
-    assert_eq!(
-        apply_widget_order(&ids, &order),
-        vec!["audio", "stats", "clock", "media"]
-    );
-    assert!(widget_order_matches("SystemStats", "stats"));
-    assert!(widget_order_matches("CLOCK", "clock"));
-
-    let visible = apply_widget_order(&ids, &order);
-    let moved = move_widget_in_order(&visible, &order, "clock", -1).expect("movable");
-    let moved_ids: Vec<&str> = ids.to_vec();
-    let reordered = apply_widget_order(&moved_ids, &moved);
-    assert_eq!(reordered, vec!["audio", "clock", "stats", "media"]);
-    assert!(move_widget_in_order(&visible, &order, "audio", -1).is_none());
-    assert!(move_widget_in_order(&visible, &order, "media", 1).is_none());
-    assert!(move_widget_in_order(&visible, &order, "missing", 1).is_none());
+/// Zone under `rel_x` on the original Quick Settings chip.
+fn original_quick_settings_zone(rel_x: f32, width: f32) -> u8 {
+    quick_settings_zone(rel_x, width, &QuickSettingsGroup::ORIGINAL)
 }
 
 #[test]
-fn quick_settings_has_six_zones_with_the_chevron_last() {
-    assert_eq!(quick_settings_zone(0.0, 216.0), 0);
-    assert_eq!(quick_settings_zone(20.0, 216.0), 0);
-    assert_eq!(quick_settings_zone(54.0, 216.0), 1);
-    assert_eq!(quick_settings_zone(85.0, 216.0), 2);
-    assert_eq!(quick_settings_zone(112.0, 216.0), 3);
-    assert_eq!(quick_settings_zone(145.0, 216.0), 4);
-    assert_eq!(quick_settings_zone(185.0, 216.0), QUICK_SETTINGS_PANEL_ZONE);
-    assert_eq!(quick_settings_zone(500.0, 216.0), QUICK_SETTINGS_PANEL_ZONE);
-    assert_eq!(quick_settings_zone(-5.0, 216.0), 0);
-}
-
-#[test]
-fn quick_settings_zones_follow_the_chosen_chip_controls() {
-    // Night light 23..53, Focus 63..93, Bluetooth 103..135 + chevron 135..153.
-    let items = [
-        QuickChipItem::NightLight,
-        QuickChipItem::Focus,
-        QuickChipItem::Bluetooth,
-    ];
-    assert_eq!(quick_settings_zone_for(&items, 30.0, 216.0), 0);
-    assert_eq!(quick_settings_zone_for(&items, 58.0, 216.0), 2);
-    assert_eq!(quick_settings_zone_for(&items, 120.0, 216.0), 4);
-    assert_eq!(quick_settings_zone_for(&items, 140.0, 216.0), 5);
-    assert_eq!(
-        quick_settings_zone_for(&items, 160.0, 216.0),
-        QUICK_SETTINGS_PANEL_ZONE
-    );
-}
-
-#[test]
-fn quick_chip_selection_keeps_flyout_order_and_caps_at_three() {
-    assert_eq!(
-        quick_chip_items_from_mask(0),
-        vec![
-            QuickChipItem::Wifi,
-            QuickChipItem::Bluetooth,
-            QuickChipItem::NightLight
-        ]
-    );
-    let mask = QuickChipItem::Microphone.bit() | QuickChipItem::Wifi.bit();
-    assert_eq!(
-        quick_chip_items_from_mask(mask),
-        vec![QuickChipItem::Wifi, QuickChipItem::Microphone]
-    );
-    assert_eq!(quick_chip_items_from_mask(u16::MAX).len(), 3);
-    for item in QuickChipItem::ALL {
-        assert_eq!(QuickChipItem::from_key(item.key()), Some(item));
-        assert_eq!(item.state_glyph(item.warns_when_off()), item.glyph());
+fn quick_settings_has_one_zone_per_control() {
+    for (x, zone) in [
+        (-5.0, 0),
+        (0.0, 0),
+        (23.0, 0),
+        (57.0, 1),
+        (91.0, 2),
+        (500.0, 2),
+    ] {
+        assert_eq!(original_quick_settings_zone(x, 114.0), zone);
     }
-    // A dropped Ethernet link shows the error glyph and warns while "off".
-    assert_ne!(
-        QuickChipItem::Ethernet.state_glyph(false),
-        QuickChipItem::Ethernet.glyph()
-    );
-    assert!(QuickChipItem::Ethernet.warns(false));
-    assert!(!QuickChipItem::Ethernet.warns(true));
-    // Volume: a picker chevron, red while muted, and no tile of its own in the flyout grid.
-    assert!(QuickChipItem::Volume.has_picker());
-    assert!(QuickChipItem::Volume.warns(true));
-    assert!(!QuickChipItem::Volume.warns(false));
-    assert!(!QuickChipItem::Volume.in_flyout_grid());
-    // A muted microphone is struck through and warns; nothing else changes glyph.
-    assert_ne!(
-        QuickChipItem::Microphone.state_glyph(true),
-        QuickChipItem::Microphone.glyph()
-    );
-    assert_eq!(
-        QuickChipItem::Wifi.state_glyph(true),
-        QuickChipItem::Wifi.glyph()
-    );
 }
 
 #[test]
-fn portrait_quick_settings_keeps_its_single_wifi_action() {
-    for x in [1.0, 19.0, 37.0] {
-        let rel_x = widget_direct_click_x("quicksettings", x, true);
-        assert_eq!(quick_settings_zone(rel_x, 38.0), 0);
-        assert_eq!(widget_direct_click_x("quicksettings", x, false), x);
-        assert_eq!(widget_direct_click_x("weather", x, true), x);
+fn quick_settings_controls_fit_and_remain_clickable_when_narrowed() {
+    // Normal, compact, automatic overflow compaction and a narrow island chip.
+    for width in [114.0, 93.48, 80.0, 60.0] {
+        let layout = quick_settings_layout(width, &QuickSettingsGroup::ORIGINAL);
+        let zones = layout.zones;
+        assert!(zones[0].0 > 0.0);
+        assert!(zones[2].1 < width);
+        for (index, (left, right)) in zones.into_iter().take(3).enumerate() {
+            assert!(right > left);
+            assert_eq!(
+                original_quick_settings_zone((left + right) * 0.5, width),
+                index as u8
+            );
+            if index > 0 {
+                assert!(left >= zones[index - 1].1);
+            }
+        }
+    }
+
+    let full = quick_settings_layout(114.0, &QuickSettingsGroup::ORIGINAL);
+    assert_eq!(full.scale, 1.0);
+    assert_eq!(full.zones[..3], [(8.0, 38.0), (42.0, 72.0), (76.0, 106.0)]);
+}
+
+#[test]
+fn reordered_quick_settings_name_the_button_under_the_pointer() {
+    use QuickSettingsGroup::{Bluetooth, NightLight, WiFi};
+    let orders = [
+        QuickSettingsGroup::ORIGINAL,
+        [NightLight, Bluetooth, WiFi],
+        [NightLight, WiFi, Bluetooth],
+    ];
+    for order in orders {
+        let drawn = quick_settings_drawn_zones(&order);
+        for width in [114.0, 93.48, 60.0] {
+            let layout = quick_settings_layout(width, &order);
+            // Drawn left to right without overlap, inside the chip and in the chosen order.
+            let mut last = 0.0;
+            for zone in drawn.iter().copied() {
+                let (left, right) = layout.zones[usize::from(zone)];
+                assert!(left >= last && right > left, "{order:?} {width} {zone}");
+                last = right;
+                let center = (left + right) * 0.5;
+                assert_eq!(quick_settings_zone(center, width, &order), zone);
+            }
+            assert!(last < width);
+            assert_eq!(quick_settings_zone(-5.0, width, &order), drawn[0]);
+            assert_eq!(quick_settings_zone(500.0, width, &order), drawn[2]);
+        }
+    }
+    assert_eq!(quick_settings_drawn_zones(&orders[1]), [2, 1, 0]);
+}
+
+#[test]
+fn screenshot_looks_capture_the_mode_under_the_pointer() {
+    use crate::widgets::widget_screenshot::screenshot_chip_zone;
+    use opentaskbar_core::settings::ChipLook;
+
+    let captured = |look, x| screenshot_chip_zone(screenshot_click_x(look, x, 150.0), 150.0);
+    for x in [0.0, 49.0, 51.0, 99.0, 101.0, 150.0] {
+        let original = screenshot_chip_zone(x, 150.0);
+        assert_eq!(captured(ChipLook::Original, x), original);
+        assert_eq!(captured(ChipLook::Labels, x), original);
+        assert_eq!(captured(ChipLook::Single, x), 0);
+    }
+    // Region first, then two 30 DIP buttons at the end.
+    for (x, zone) in [
+        (5.0, 0),
+        (80.0, 0),
+        (90.0, 1),
+        (114.0, 1),
+        (118.0, 2),
+        (150.0, 2),
+    ] {
+        assert_eq!(captured(ChipLook::Split, x), zone, "{x}");
     }
 }
 
@@ -2655,113 +2670,16 @@ fn folder_stack_entries_skip_hidden_system_and_temp_items() {
     assert!(!stack_entry_visible("movie.mkv.crdownload", false, false));
     assert!(!stack_entry_visible("~$draft.docx", false, false));
 
-    let entry = |name: &str, is_dir: bool, modified_secs: u64| StackEntry {
-        name: name.to_owned(),
-        path: format!(r"C:\Stack\{name}"),
-        is_dir,
-        modified_secs,
-    };
-    let ordered = order_stack_entries(
-        vec![
-            entry("old.txt", false, 10),
-            entry("beta", true, 0),
-            entry("new.txt", false, 99),
-            entry("Alpha", true, 0),
-        ],
-        3,
-    );
-    let names: Vec<&str> = ordered.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["Alpha", "beta", "new.txt"]);
-
     assert_eq!(stack_label(r"C:\Users\Me\Downloads\"), "Downloads");
     assert_eq!(stack_label(r"D:\"), r"D:\");
     assert_eq!(stack_tooltip("Downloads", Some(4)), "Downloads (4)");
     assert_eq!(stack_tooltip("Downloads", None), "Downloads");
-
-    let now = Instant::now();
-    assert!(stack_count_fresh(
-        Some((now, 3)),
-        now + Duration::from_millis(500)
-    ));
-    assert!(!stack_count_fresh(Some((now, 3)), now + STACK_COUNT_TTL));
-    assert!(!stack_count_fresh(None, now));
 
     let mut folders = vec![r"C:\Users\Me\Downloads".to_owned()];
     assert!(!add_stack_folder(&mut folders, r"c:\users\me\downloads"));
     assert!(add_stack_folder(&mut folders, r"C:\Projects"));
     assert!(!add_stack_folder(&mut folders, "  "));
     assert_eq!(folders.len(), 2);
-}
-
-#[test]
-fn order_stack_entries_precomputed_keys_cap_40_deterministically() {
-    let make = |name: String, is_dir: bool, modified_secs: u64| StackEntry {
-        path: format!(r"C:\Downloads\{name}"),
-        name,
-        is_dir,
-        modified_secs,
-    };
-
-    // Mix 12 folders + 90 files in scrambled order, including case variations and tied mtimes.
-    let mut raw = Vec::new();
-    for i in (0..90u64).rev() {
-        let name = if i % 2 == 0 {
-            format!("File_{i:03}.pdf")
-        } else {
-            format!("file_{i:03}.zip")
-        };
-        // Deliberately create ties every 5 files so lowercase-name tiebreaking is exercised.
-        raw.push(make(name, false, 1000 + (i / 5)));
-    }
-    for (idx, folder) in [
-        "zebra", "Alpha", "gamma", "Beta", "delta", "Epsilon", "omega", "Kappa", "sigma", "Tau",
-        "lambda", "Mu",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        raw.insert(idx * 3, make(folder.to_owned(), true, idx as u64));
-    }
-
-    let top_a = order_stack_entries(raw.clone(), STACK_FLYOUT_MAX_ITEMS);
-    let mut reversed = raw;
-    reversed.reverse();
-    let top_b = order_stack_entries(reversed, STACK_FLYOUT_MAX_ITEMS);
-
-    assert_eq!(top_a.len(), STACK_FLYOUT_MAX_ITEMS);
-    assert_eq!(
-        top_a, top_b,
-        "partitioned top-40 ordering must be deterministic across input permutations"
-    );
-
-    // First 12 entries are all folders sorted alphabetically case-insensitively.
-    let folder_names: Vec<&str> = top_a[..12].iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(
-        folder_names,
-        vec![
-            "Alpha", "Beta", "delta", "Epsilon", "gamma", "Kappa", "lambda", "Mu", "omega",
-            "sigma", "Tau", "zebra",
-        ]
-    );
-    assert!(top_a[..12].iter().all(|e| e.is_dir));
-    assert!(top_a[12..].iter().all(|e| !e.is_dir));
-
-    // Remaining 28 files are newest-first, then alphabetical case-insensitively on ties.
-    for pair in top_a[12..].windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        assert!(
-            a.modified_secs > b.modified_secs
-                || (a.modified_secs == b.modified_secs
-                    && a.name.to_lowercase() <= b.name.to_lowercase()),
-            "files out of order: {:?} before {:?}",
-            a,
-            b
-        );
-    }
-    assert_eq!(
-        order_stack_entries(top_a, 0),
-        [] as [crate::dock::layout::helpers::StackEntry; 0]
-    );
 }
 
 const ALL_DOCK_SIZES: [DockSize; 6] = [
@@ -3012,6 +2930,39 @@ fn tray_group_cell_resolves_between_the_saved_widgets() {
 }
 
 #[test]
+fn tray_group_does_not_move_when_reordering_other_content() {
+    assert!(!can_reorder_content_item(
+        ContentItem::Widget(0),
+        ContentItem::Tray
+    ));
+    assert!(!can_reorder_content_item(
+        ContentItem::App(0),
+        ContentItem::Tray
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Widget(0)
+    ));
+    assert!(can_reorder_content_item(
+        ContentItem::Tray,
+        ContentItem::Tray
+    ));
+}
+
+#[test]
+fn widget_drag_keeps_trailing_tray_after_the_reordered_widgets() {
+    let saved = ["widget:Clock", "widget:Master", "widget:Time", "tray-group"].map(str::to_owned);
+    let visible = ["widget:Clock", "widget:Master", "widget:Time"].map(str::to_owned);
+    let moved =
+        move_content_token_before_trailing_tray(&saved, &visible, "widget:Master", visible.len());
+
+    assert_eq!(
+        moved,
+        ["widget:Clock", "widget:Time", "widget:Master", "tray-group"]
+    );
+}
+
+#[test]
 fn urgent_window_snapshots_force_a_fresh_pass() {
     assert_eq!(window_snapshot_max_age(true), None);
     assert_eq!(
@@ -3019,22 +2970,243 @@ fn urgent_window_snapshots_force_a_fresh_pass() {
         Some(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE)
     );
     // A shared pass must stay well inside one poll interval.
-    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < WINDOW_SNAPSHOT_MIN_INTERVAL);
+    assert!(PERIODIC_WINDOW_SNAPSHOT_MAX_AGE < Duration::from_millis(800));
+
+    // The periodic safety net is slow; events request urgent passes instead.
+    let now = Instant::now();
+    assert!(window_snapshot_reconcile_due(None, now));
+    assert!(!window_snapshot_reconcile_due(
+        Some(now - Duration::from_millis(800)),
+        now
+    ));
+    assert!(window_snapshot_reconcile_due(
+        Some(now - PERIODIC_WINDOW_SNAPSHOT_RECONCILE),
+        now
+    ));
 }
 
 #[test]
-fn quick_settings_chip_width_fits_the_chosen_controls() {
-    let trio = quick_chip_items_from_mask(QUICK_CHIP_DEFAULT_MASK);
-    let one = &trio[..1];
-    let two = &trio[..2];
-    assert!(quick_settings_chip_width(one) < quick_settings_chip_width(two));
-    assert!(quick_settings_chip_width(two) < quick_settings_chip_width(&trio));
-    // The group's container (the group plus its padding) fills the chip edge to edge.
-    for items in [one, two, &trio[..]] {
-        let width = quick_settings_chip_width(items);
-        let geometry = quick_settings_geometry(items, width);
-        assert!((geometry.start - QUICK_SETTINGS_PAD).abs() < 0.01);
-        let right = width - (geometry.start + geometry.total);
-        assert!((right - QUICK_SETTINGS_PAD).abs() < 0.01);
+fn horizontal_dock_origin_x_interpolates_and_clamps_inside_monitor() {
+    let mon = monitor();
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.5), 660);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 1.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.25), 336);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 0.75), 984);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, -1.0), 12);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, 2.0), 1308);
+    assert_eq!(horizontal_dock_origin_x(&mon, 600, 12, f32::NAN), 660);
+
+    // Negative monitor coordinates stay within the monitor bounds.
+    let left_mon = MonitorInfo {
+        left: -1920,
+        right: 0,
+        ..mon.clone()
+    };
+    let (x, _, w, _) = window_rect_for_edge_with_ratio(
+        DockEdge::Bottom,
+        &left_mon,
+        DockPosition::Center,
+        Some(0.25),
+        600.0,
+        60.0,
+        12,
+        false,
+    );
+    assert_eq!(x, -1920 + 336);
+    assert!(x >= left_mon.left && x + w <= left_mon.right);
+
+    // A dock wider than `monitor.width() - 2 * margin` still clamps inside the monitor.
+    for ratio in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let x = horizontal_dock_origin_x(&mon, 1916, 12, ratio);
+        assert!(
+            x >= mon.left && x + 1916 <= mon.right,
+            "ratio {ratio}: x={x}"
+        );
     }
+    assert_eq!(horizontal_dock_origin_x(&mon, 1920, 12, 1.0), mon.left);
+}
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let tokens: Vec<String> = (0..count).map(|i| format!("widget:instance-{i}")).collect();
+        let token_refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let template: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                PlacedCell {
+                    item: ContentItem::Widget(i),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = tokens.iter().rev().cloned().collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut cache = ContentOrderCache::default();
+        let mut placed = Vec::with_capacity(count);
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            placed.clear();
+            placed.extend_from_slice(black_box(&template));
+            cache.place_placed(&mut placed, black_box(&token_refs), black_box(&saved));
+            for (x, v) in &mut slides {
+                if *x == 0.0 && *v == 0.0 {
+                    continue;
+                }
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed.as_slice());
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "after {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual timing probe for saved-order reflow and slide springs"]
+fn bench_widget_reflow_baseline() {
+    use std::hint::black_box;
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 0.0, left + 80.0, 40.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let mut slides = vec![(0.0, 0.0); count];
+        let mut frame = |i: usize| {
+            if i.is_multiple_of(60) {
+                slides[i % count].0 = 84.0;
+            }
+            let placed = baseline_content_cells(black_box(cells.clone()), black_box(&saved));
+            for (x, v) in &mut slides {
+                black_box(step_scalar_spring(x, v, 0.0, 1.0 / 120.0, SPRING_SLIDE));
+            }
+            black_box(placed);
+        };
+        frame(0);
+        let start = Instant::now();
+        for i in 0..1000 {
+            frame(i);
+        }
+        eprintln!(
+            "before {count} widgets: {:.2} us/frame",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[test]
+fn cached_order_follows_live_geometry_and_invalidates_on_identity_or_preview_change() {
+    let mut cache = ContentOrderCache::default();
+    let cell = |index, token: &str, left, right| ContentCell {
+        item: ContentItem::Widget(index),
+        token: token.to_owned(),
+        rect: (left, 1.0, right, 41.0),
+        axis: DockAxis::Horizontal,
+    };
+    let saved = ["widget:b".to_owned(), "widget:a".to_owned()];
+    let mut cells = [
+        cell(0, "widget:a", 0.0, 20.0),
+        cell(1, "widget:b", 24.0, 64.0),
+    ];
+    cache.place(&mut cells, &saved);
+    assert_eq!(cells[0].item, ContentItem::Widget(1));
+    let mut live = [
+        cell(0, "widget:a", 5.0, 45.0),
+        cell(1, "widget:b", 53.0, 83.0),
+    ];
+    cache.place(&mut live, &saved);
+    assert_eq!(live[0].rect, (5.0, 1.0, 35.0, 41.0));
+    assert_eq!(live[1].rect, (43.0, 1.0, 83.0, 41.0));
+    let mut changed = [
+        cell(0, "widget:b", 0.0, 20.0),
+        cell(1, "widget:a", 24.0, 64.0),
+    ];
+    cache.place(&mut changed, &saved);
+    assert_eq!(changed[0].item, ContentItem::Widget(0));
+    cache.place(&mut changed, &["widget:a".to_owned()]);
+    assert_eq!(changed[0].item, ContentItem::Widget(1));
+}
+
+#[test]
+fn placed_order_cache_matches_baseline_across_widget_counts() {
+    for count in [4, 16, 32] {
+        let cells: Vec<_> = (0..count)
+            .map(|i| {
+                let left = i as f32 * 84.0;
+                ContentCell {
+                    item: ContentItem::Widget(i),
+                    token: format!("widget:instance-{i}"),
+                    rect: (left, 2.0, left + 60.0 + (i % 5) as f32 * 8.0, 42.0),
+                    axis: DockAxis::Horizontal,
+                }
+            })
+            .collect();
+        let saved: Vec<_> = cells.iter().rev().map(|cell| cell.token.clone()).collect();
+        let expected = baseline_content_cells(cells.clone(), &saved);
+
+        let tokens: Vec<&str> = cells.iter().map(|cell| cell.token.as_str()).collect();
+        let mut placed: Vec<_> = cells
+            .iter()
+            .map(|cell| PlacedCell {
+                item: cell.item,
+                rect: cell.rect,
+                axis: cell.axis,
+            })
+            .collect();
+        let mut cache = ContentOrderCache::default();
+        // First pass populates cache; second pass exercises the zero-alloc hit path.
+        for _ in 0..2 {
+            for (dst, src) in placed.iter_mut().zip(&cells) {
+                *dst = PlacedCell {
+                    item: src.item,
+                    rect: src.rect,
+                    axis: src.axis,
+                };
+            }
+            cache.place_placed(&mut placed, &tokens, &saved);
+            assert_eq!(placed.len(), expected.len());
+            for (got, want) in placed.iter().zip(&expected) {
+                assert_eq!(got.item, want.item);
+                assert_eq!(got.rect, want.rect);
+            }
+        }
+    }
+}
+
+#[test]
+fn expanded_widths_reused_buffer_matches_fresh_and_clears_on_early_exit() {
+    let scales = [1.0, 1.5, 2.0];
+    let mut fresh = Vec::new();
+    expanded_widths(&mut fresh, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(fresh.len(), scales.len());
+    // Stale, longer content in a reused buffer must not survive.
+    let mut reused = vec![99.0; 8];
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 10.0);
+    assert_eq!(reused, fresh);
+    // The no-magnification and no-budget early exits leave it empty.
+    expanded_widths(&mut reused, [1.0, 1.0].into_iter(), 40.0, || 10.0);
+    assert_eq!(reused, [] as [f32; 0]);
+    expanded_widths(&mut reused, scales.iter().copied(), 40.0, || 0.0);
+    assert_eq!(reused, [] as [f32; 0]);
 }

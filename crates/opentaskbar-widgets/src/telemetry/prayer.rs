@@ -51,7 +51,7 @@ impl PrayerPeriod {
     }
 
     pub fn localized(self) -> String {
-        loc::t(self.locale_key()).clone()
+        loc::t(self.locale_key()).to_owned()
     }
 
     /// Aladhan `timings` JSON field of this boundary.
@@ -261,7 +261,11 @@ pub fn format_prayer_time(utc_min: i64, offset_min: i16, use_24_hour: bool) -> S
     if use_24_hour {
         format!("{h:02}:{m:02}")
     } else {
-        let am_pm = if h < 12 { "AM" } else { "PM" };
+        let am_pm = if h < 12 {
+            loc::t(loc::Key::ClockAm)
+        } else {
+            loc::t(loc::Key::ClockPm)
+        };
         let h12 = match h % 12 {
             0 => 12,
             other => other,
@@ -377,8 +381,11 @@ pub fn parse_prayer_cache(raw: &str) -> Option<PrayerCache> {
 
 /// Reads the two-day cache for the given selection fingerprint from disk.
 pub fn load_prayer_cache(cc: &str, city: &str, method: u8) -> Option<PrayerCache> {
-    let raw = std::fs::read_to_string(prayer_cache_path()).ok()?;
-    let cache = parse_prayer_cache(&raw)?;
+    let cache = load_json_cache(
+        &prayer_cache_path(),
+        PRAYER_CACHE_MAX_BYTES,
+        parse_prayer_cache,
+    )?;
     (cache.own_fingerprint() == PrayerCache::fingerprint(cc, city, method)).then_some(cache)
 }
 
@@ -387,37 +394,48 @@ pub fn prayer_cache_path() -> PathBuf {
     opentaskbar_core::paths::shared_app_data_dir().join("prayer_cache.json")
 }
 
+/// Deterministic per-location cache file name (FNV-1a hash of the fingerprint),
+/// e.g. `prayer_cache_0123abcd4567ef89.json`.
+pub fn prayer_cache_path_for_fingerprint(fingerprint: &str) -> PathBuf {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in fingerprint.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    opentaskbar_core::paths::shared_app_data_dir().join(format!("prayer_cache_{hash:016x}.json"))
+}
+
+/// Reads a per-location cache file first, falling back to the legacy single-file
+/// cache when its fingerprint matches (back-compat for the primary location).
+pub fn load_prayer_cache_for(cc: &str, city: &str, method: u8) -> Option<PrayerCache> {
+    let fingerprint = PrayerCache::fingerprint(cc, city, method);
+    let path = prayer_cache_path_for_fingerprint(&fingerprint);
+    if let Some(cache) = load_json_cache(&path, PRAYER_CACHE_MAX_BYTES, parse_prayer_cache)
+        && cache.own_fingerprint() == fingerprint
+    {
+        return Some(cache);
+    }
+    load_prayer_cache(cc, city, method)
+}
+
+/// Writes a per-location cache file (never clobbers the legacy single file).
+pub fn store_prayer_cache_for(cache: &PrayerCache) -> bool {
+    let Some(json) = cache.minified() else {
+        return false;
+    };
+    atomic_write_file(
+        &prayer_cache_path_for_fingerprint(&cache.own_fingerprint()),
+        json.as_bytes(),
+    )
+}
+
 /// Writes the minified cache atomically: temp sibling, flush, close, replace; the temp
 /// sibling is removed after a failed replace.
 pub fn store_prayer_cache(cache: &PrayerCache) -> bool {
     let Some(json) = cache.minified() else {
         return false;
     };
-    atomic_prayer_write(&prayer_cache_path(), json.as_bytes())
-}
-
-fn atomic_prayer_write(path: &Path, bytes: &[u8]) -> bool {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let write = || -> std::io::Result<()> {
-        use std::io::Write;
-        let _ = std::fs::remove_file(&tmp);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        opentaskbar_core::settings::replace_file_with_retry(&tmp, path)
-    };
-    if write().is_ok() {
-        return true;
-    }
-    let _ = std::fs::remove_file(&tmp);
-    false
+    atomic_write_file(&prayer_cache_path(), json.as_bytes())
 }
 
 // ---- Aladhan response parsing ----
@@ -529,36 +547,13 @@ pub fn prayer_remaining_text(settings: &DockSettings, remaining_min: u16) -> Str
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !show_hours {
-        return loc::t_fmt("PrayerRemaining", &[&remaining_min.to_string()]);
+        return loc::t(loc::Key::PrayerRemaining.args(&[&remaining_min.to_string()]));
     }
     let (hours, minutes) = (remaining_min / 60, remaining_min % 60);
     if hours == 0 {
-        loc::t_fmt("PrayerRemainingMinutesLeft", &[&minutes.to_string()])
+        loc::t(loc::Key::PrayerRemainingMinutesLeft.args(&[&minutes.to_string()]))
     } else {
-        loc::t_fmt(
-            "PrayerRemainingHoursLeft",
-            &[&hours.to_string(), &minutes.to_string()],
-        )
-    }
-}
-
-/// Bare time left without the "left" wording (`3h 21m`), for tight pills where the
-/// context already says it is a countdown. Hours appear only in the hours mode.
-pub fn prayer_remaining_short_text(settings: &DockSettings, remaining_min: u16) -> String {
-    let show_hours = settings
-        .extra
-        .get(PRAYER_COUNTDOWN_HOURS_SETTING)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let (hours, minutes) = (remaining_min / 60, remaining_min % 60);
-    if show_hours && hours > 0 {
-        loc::t_fmt(
-            "PrayerRemainingHoursShort",
-            &[&hours.to_string(), &minutes.to_string()],
-        )
-    } else {
-        let total = if show_hours { minutes } else { remaining_min };
-        loc::t_fmt("PrayerRemainingMinutesShort", &[&total.to_string()])
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&[&hours.to_string(), &minutes.to_string()]))
     }
 }
 
@@ -999,7 +994,7 @@ pub fn store_prayer_meta(meta: &PrayerMeta) -> bool {
     let Ok(json) = serde_json::to_string(meta) else {
         return false;
     };
-    atomic_prayer_write(&prayer_meta_path(), json.as_bytes())
+    atomic_write_file(&prayer_meta_path(), json.as_bytes())
 }
 
 /// One retrieval request: normalized selection plus the resolved method.
@@ -1056,13 +1051,41 @@ pub struct PrayerRuntime {
     pub reminder_baseline: bool,
     pub reminder_lead: Option<u8>,
     pub error: Option<PrayerFetchError>,
+    /// Extra-location runtimes persist to a per-location file instead of the
+    /// legacy single `prayer_cache.json` (which stays the primary's file).
+    pub store: PrayerStore,
+}
+
+/// Where a [`PrayerRuntime`] persists its cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrayerStore {
+    /// Legacy single `prayer_cache.json` (the primary location).
+    #[default]
+    Legacy,
+    /// Per-location `prayer_cache_<hash>.json` (extra locations).
+    PerLocation,
 }
 
 impl PrayerRuntime {
+    /// Reads the matching two-day pair from disk without touching a runtime, so a
+    /// caller can do the file I/O before taking the runtime lock.
+    #[must_use]
+    pub fn read_disk_cache(store: PrayerStore, key: &PrayerRefreshKey) -> Option<PrayerCache> {
+        match store {
+            PrayerStore::PerLocation => load_prayer_cache_for(&key.country, &key.city, key.method),
+            PrayerStore::Legacy => load_prayer_cache(&key.country, &key.city, key.method),
+        }
+    }
+
+    /// Publishes a cache read by [`Self::read_disk_cache`], dropping any prior error.
+    pub fn apply_disk_cache(&mut self, cache: Option<PrayerCache>) {
+        self.cache = cache;
+        self.error = None;
+    }
+
     /// Loads the matching two-day pair from disk for a selection (startup consumption).
     pub fn load_from_disk(&mut self, key: &PrayerRefreshKey) {
-        self.cache = load_prayer_cache(&key.country, &key.city, key.method);
-        self.error = None;
+        self.apply_disk_cache(Self::read_disk_cache(self.store, key));
     }
 
     /// `true` when a manual refresh request is accepted: cooldown elapsed and not already
@@ -1280,9 +1303,9 @@ pub fn request_prayer_refresh_with<F>(
         return;
     };
     let on_notify = Arc::new(on_notify);
-    let spawned = std::thread::Builder::new()
-        .name("opentaskbar-prayer".to_owned())
-        .spawn({
+    let spawned = spawn_named(
+        "opentaskbar-prayer".to_owned(),
+        Box::new({
             let state = Arc::clone(state);
             let on_notify = Arc::clone(&on_notify);
             move || {
@@ -1306,7 +1329,11 @@ pub fn request_prayer_refresh_with<F>(
                             return;
                         }
                         if let Ok(cache) = &result {
-                            store_prayer_cache(cache);
+                            if guard.store == PrayerStore::PerLocation {
+                                store_prayer_cache_for(cache);
+                            } else {
+                                store_prayer_cache(cache);
+                            }
                         }
                         let committed = commit_prayer_result(&mut guard, generation, result);
                         let queued = committed && guard.queued_manual;
@@ -1329,8 +1356,9 @@ pub fn request_prayer_refresh_with<F>(
                     return;
                 }
             }
-        })
-        .is_ok();
+        }),
+    )
+    .is_ok();
     if !spawned {
         release_prayer_claim(state);
         on_notify();

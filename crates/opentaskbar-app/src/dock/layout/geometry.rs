@@ -1,24 +1,21 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls)]
 use crate::dock::layout::*;
-use opentaskbar_core::settings::{MAX_ICON_PADDING, MIN_ICON_PADDING, dock_metrics};
+use opentaskbar_core::settings::{
+    MAX_ICON_PADDING, MIN_ICON_PADDING, ShowDesktopMode, dock_metrics,
+};
 
 // `DockMetrics` constants.
 pub const HEADROOM_DIPS: f32 = 24.0;
-pub const BOTTOM_GAP_DIPS: f32 = 6.0;
-pub const SIDE_INSET_DIPS: f32 = 12.0;
-pub const FULL_WIDTH_SIDE_INSET_DIPS: f32 = 6.0;
 pub const EDGE_TRIGGER_DIPS: f32 = 5.0;
 pub const HIDDEN_OFFSET_MIN_DIPS: f32 = 72.0;
 pub const MIN_CELL_SIZE_DIPS: f32 = 24.0;
 pub const HOVER_SCALE: f32 = 1.5;
 pub const INFLUENCE_RADIUS_DIPS: f32 = 135.0;
 pub const PREVIEW_GAP_DIPS: f32 = 18.0;
+pub const PREVIEW_BASE_GAP_DIPS: f32 = 10.0;
 
 // Motion / gesture timings in milliseconds (`DockMetrics`, `WidgetHoverCoordinator`,
 // `WindowThumbnailPreview`, `MainWindow.DragDrop`).
-pub const REVEAL_MS: u64 = 220;
-pub const HIDE_MS: u64 = 220;
 pub const REVEALED_GUARD_MS: u64 = 200;
 pub const WIN_KEY_GRACE_MS: u64 = 600;
 /// `LLKHF_INJECTED` in the low-level keyboard hook flags (`KBDLLHOOKSTRUCT`).
@@ -26,8 +23,6 @@ pub const LLKHF_INJECTED: u32 = 0x10;
 /// `LLKHF_ALTDOWN`: an Alt modifier was held for the low-level key event.
 pub const LLKHF_ALTDOWN: u32 = 0x20;
 /// Win32 class name of the shell's per-monitor XAML/CoreWindow island host.
-pub const CORE_WINDOW_CLASS: &str = "windows.ui.core.corewindow";
-pub const HOVER_INTENT_MS: u64 = 350;
 /// First-hover debounce before the thumbnail preview is shown.
 ///
 /// 100 ms keeps a short grace so a fast sweep across the dock does not flicker
@@ -39,24 +34,12 @@ pub const PREVIEW_GRACE_MS: u64 = 100;
 pub const PREVIEW_DELAY_MS: u64 = 500;
 pub const PREVIEW_FADE_MS: u64 = 140;
 pub const ISLAND_ANIM_MS: u64 = 180;
-pub const DETAILS_PANEL_WIDTH_DIPS: f32 = 246.0;
 
-// `DockMetrics.For` size profiles at 100% scale, in `profile_index` order:
-// ExtraSmall / Small / Compact / Medium / Large / ExtraLarge.
-pub const PROFILE_SHELF_DIPS: [f32; 6] = [32.0, 40.0, 48.0, 58.0, 66.0, 76.0];
-pub const PROFILE_CELL_DIPS: [f32; 6] = [26.0, 32.0, 38.0, 44.0, 50.0, 58.0];
-pub const PROFILE_ICON_DIPS: [f32; 6] = [19.0, 23.0, 28.0, 34.0, 38.0, 44.0];
-pub const PROFILE_RADIUS_DIPS: [f32; 6] = [11.0, 13.0, 16.0, 19.0, 22.0, 25.0];
-/// Secondary light-strip shelf reservation per profile (`SecondaryDockWindow`).
-pub const PROFILE_SECONDARY_SHELF_DIPS: [f32; 6] = [36.0, 44.0, 52.0, 60.0, 68.0, 78.0];
-/// Full dock window height (headroom + shelf) per profile.
-pub const PROFILE_HEADROOM_DIPS: [f32; 6] = [60.0, 68.0, 76.0, 84.0, 92.0, 102.0];
 /// The standard dock (Compact at 100%). A thinner shelf is drawn as this one
 /// scaled down: spacing, corners, indicators and widgets shrink together.
-pub const SMALL_DOCK_SHELF_DIPS: f32 = 48.0;
-/// Shelf height an icon cannot use on a regular dock: the inset above it plus
-/// the indicator below, less half a DIP of tolerated overlap.
-pub const ICON_RESERVED_SHELF_DIPS: f32 = 11.0;
+/// Canonical definition lives in `opentaskbar_design` (shared with the design
+/// layer's `widget_fit_scale`); re-exported here for the layout call sites.
+pub use opentaskbar_design::SMALL_DOCK_SHELF_DIPS;
 /// Magnification never exceeds 2x (the presets stop at `HOVER_SCALE`).
 pub const MAX_FISHEYE_SCALE: f32 = 2.0;
 /// `DockMetrics.AutoHideDelayMs`: delayed hide after the pointer leaves the dock.
@@ -65,10 +48,6 @@ pub const AUTOHIDE_DELAY_MS: u64 = 400;
 pub const SCROLL_STEP_CELLS: f32 = 2.0;
 /// An overflow smaller than half a DIP is just scroll-settling noise.
 pub const OVERFLOW_THRESHOLD_DIPS: f32 = 0.5;
-/// Thumbnail card size (`Design/Tokens/Layout.xaml` PreviewWidth/PreviewHeight).
-pub const PREVIEW_CARD_DIPS: (f32, f32) = (228.0, 154.0);
-/// Enlarged card used for the Large profile / expanded preview strip.
-pub const PREVIEW_CARD_LARGE_DIPS: (f32, f32) = (250.0, 180.0);
 
 // ---- Single horizontal spacing model (#185) ------------------------------------
 //
@@ -82,38 +61,15 @@ pub const BASE_CELL_GAP_DIPS: f32 = 9.0;
 pub const SHELL_GAP_DIPS: f32 = 4.0;
 /// Baseline gap between widget chips and trailing tray/bin buttons.
 pub const WIDGET_GAP_DIPS: f32 = 6.0;
-/// Inner horizontal padding on each end of the content strip.
-pub const CONTENT_EDGE_PAD_DIPS: f32 = 14.0;
 
-/// Resolved geometry for one dock size profile. All values are DIPs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SizeProfile {
-    pub shelf: f32,
-    pub cell: f32,
-    pub icon: f32,
-    pub radius: f32,
-    pub secondary_shelf: f32,
-    pub headroom: f32,
-    pub preview_card: (f32, f32),
-}
-
-/// Index of `size` in the `PROFILE_*_DIPS` tables, smallest first.
-pub fn profile_index(size: DockSize) -> usize {
-    match size {
-        DockSize::ExtraSmall => 0,
-        DockSize::Small => 1,
-        DockSize::Compact | DockSize::Unknown => 2,
-        DockSize::Medium => 3,
-        DockSize::Large => 4,
-        DockSize::ExtraLarge => 5,
-    }
-}
-
-/// `1.0` for shelves of at least `SMALL_DOCK_SHELF_DIPS`, shrinking in
-/// proportion below that.
-pub fn small_dock_factor(shelf_dips: f32) -> f32 {
-    (shelf_dips / SMALL_DOCK_SHELF_DIPS).clamp(0.4, 1.0)
-}
+pub use opentaskbar_design::small_dock_factor;
+pub use opentaskbar_ui::layout::{
+    CONTENT_EDGE_PAD_DIPS, ICON_RESERVED_SHELF_DIPS, PREVIEW_CARD_DIPS, PREVIEW_CARD_LARGE_DIPS,
+    PROFILE_CELL_DIPS, PROFILE_HEADROOM_DIPS, PROFILE_ICON_DIPS, PROFILE_RADIUS_DIPS,
+    PROFILE_SECONDARY_SHELF_DIPS, PROFILE_SHELF_DIPS, SizeProfile, effective_edge,
+    magnification_expands_dock, profile_index, size_profile, size_profile_for_height,
+    vertical_dock_enabled,
+};
 
 /// Top/bottom inset of widget, stack and tray hit cells inside the pill (6 DIP
 /// on a regular dock).
@@ -131,15 +87,6 @@ pub fn divider_height_dips(shelf_dips: f32) -> f32 {
     26.0 * small_dock_factor(shelf_dips)
 }
 
-/// The typed `DockSettings::magnification_expands_dock` field is the single
-/// source of truth. A stale `extra["MagnificationExpandsDock"]` is only a
-/// migration input for `normalize_legacy_json` and must never override an
-/// explicit typed value (a persisted PascalCase key is deserialized straight
-/// into the typed field, so no lookup in `extra` is needed here).
-pub fn magnification_expands_dock(settings: &DockSettings) -> bool {
-    settings.magnification_expands_dock
-}
-
 /// `RunningAppProjection.AggregateByExecutablePath`: merge all windows of a
 /// shared host into one executable-keyed slot instead of grouping by AUMID.
 /// On by default: windows of one app must appear as one dock icon with a
@@ -151,85 +98,6 @@ pub fn aggregate_by_executable_path(settings: &DockSettings) -> bool {
         .get("AggregateByExecutablePath")
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
-}
-
-/// `DockMetrics.For(size, scale, padding)` — scaled profile. The icon padding is
-/// *not* folded into `cell`: it is applied exactly once, through [`gap_for`].
-/// That keeps the cell square and makes every section (shell/apps/widgets) grow
-/// by the same amount when spacing changes.
-pub fn size_profile(settings: &DockSettings) -> SizeProfile {
-    size_profile_for_height(settings, None)
-}
-
-/// Resolves the dock size profile against an optional effective shelf height
-/// override (for example `DockHeightMode::Fill`, `Pixels`, or `Percent`), so
-/// app icons, cells, shell buttons, folder stacks, Recycle Bin, and widgets
-/// stay proportional to the actual visible dock height.
-pub fn size_profile_for_height(
-    settings: &DockSettings,
-    effective_height_dips: Option<f32>,
-) -> SizeProfile {
-    let i = profile_index(settings.size);
-    let scale = if settings.dock_scale.is_finite() {
-        settings
-            .dock_scale
-            .clamp(dock_metrics::MIN_DOCK_SCALE, dock_metrics::MAX_DOCK_SCALE) as f32
-    } else {
-        1.0
-    };
-    let icon_scale = if settings.dock_icon_scale.is_finite() {
-        settings
-            .dock_icon_scale
-            .clamp(dock_metrics::MIN_ICON_SCALE, dock_metrics::MAX_ICON_SCALE) as f32
-    } else {
-        1.0
-    };
-    let shelf = PROFILE_SHELF_DIPS[i];
-    let base_scaled_shelf = (shelf * scale).round().max(dock_metrics::MIN_SHELF);
-    let (scaled_shelf, effective_scale) = match effective_height_dips {
-        Some(h) if h.is_finite() && h > 0.0 => {
-            let clamped = h.round().max(dock_metrics::MIN_SHELF);
-            (clamped, clamped / shelf)
-        }
-        _ => (base_scaled_shelf, scale),
-    };
-    let cell_h = (PROFILE_CELL_DIPS[i] * effective_scale).round().clamp(
-        dock_metrics::MIN_CELL,
-        (scaled_shelf - 4.0).max(dock_metrics::MIN_CELL),
-    );
-    // The icon must fit its cell and leave the indicator room on the shelf.
-    let shelf_room = scaled_shelf - ICON_RESERVED_SHELF_DIPS * small_dock_factor(scaled_shelf);
-    let max_icon = (cell_h - 2.0)
-        .min(shelf_room.floor())
-        .max(dock_metrics::MIN_ICON);
-    let radius = (PROFILE_RADIUS_DIPS[i] * effective_scale)
-        .round()
-        .clamp(6.0, 30.0);
-    let secondary_shelf = (PROFILE_SECONDARY_SHELF_DIPS[i] * effective_scale).round();
-    // `WindowHeight = Headroom + Shelf`. When magnification is allowed to expand
-    // the dock itself, the extra headroom strip is no longer reserved.
-    let headroom = if magnification_expands_dock(settings) {
-        0.0
-    } else {
-        (PROFILE_HEADROOM_DIPS[i] - shelf + scaled_shelf)
-            .round()
-            .max(0.0)
-    };
-    SizeProfile {
-        shelf: scaled_shelf,
-        cell: cell_h,
-        icon: (PROFILE_ICON_DIPS[i] * effective_scale * icon_scale)
-            .round()
-            .clamp(dock_metrics::MIN_ICON, max_icon),
-        radius,
-        secondary_shelf,
-        headroom,
-        preview_card: if matches!(settings.size, DockSize::Large | DockSize::ExtraLarge) {
-            PREVIEW_CARD_LARGE_DIPS
-        } else {
-            PREVIEW_CARD_DIPS
-        },
-    }
 }
 
 /// Closest two neighbouring icons may come, edge to edge.
@@ -244,10 +112,9 @@ pub fn icon_padding_dips(settings: &DockSettings) -> f32 {
         .clamp(MIN_ICON_PADDING, MAX_ICON_PADDING) as f32
 }
 
-/// Lowest gap between icon cells. A cell is wider than its icon, so cells may
-/// overlap (a negative gap) while the icons themselves stay apart.
-pub fn min_icon_gap(settings: &DockSettings) -> f32 {
-    let profile = size_profile(settings);
+/// Lowest gap between icon cells for a resolved profile. A cell is wider than
+/// its icon, so cells may overlap (a negative gap) while the icons stay apart.
+pub fn min_icon_gap_with(profile: SizeProfile) -> f32 {
     (profile.icon + MIN_ICON_SEPARATION_DIPS - profile.cell).min(0.0)
 }
 
@@ -255,8 +122,8 @@ pub fn min_icon_gap(settings: &DockSettings) -> f32 {
 ///
 /// Every section uses this helper (apps `9`, shell `4`, widgets/trail `6`), so a
 /// spacing change grows all strides by exactly `padding` and never by `2*padding`.
-pub fn gap_for(settings: &DockSettings, baseline: f32) -> f32 {
-    let factor = small_dock_factor(size_profile(settings).shelf);
+pub fn gap_for_with(settings: &DockSettings, profile: SizeProfile, baseline: f32) -> f32 {
+    let factor = small_dock_factor(profile.shelf);
     let baseline = if factor < 1.0 {
         (baseline * factor).round()
     } else {
@@ -265,17 +132,34 @@ pub fn gap_for(settings: &DockSettings, baseline: f32) -> f32 {
     baseline + icon_padding_dips(settings)
 }
 
+// Nominal-profile entry point kept for the layout API and unit tests; the live
+// dock resolves gaps from its per-monitor profile through `slot_gap_with`.
+#[allow(dead_code)]
 pub fn slot_gap(settings: &DockSettings) -> f32 {
-    gap_for(settings, BASE_CELL_GAP_DIPS).max(min_icon_gap(settings))
+    slot_gap_with(settings, size_profile(settings))
 }
 
+pub fn slot_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
+    gap_for_with(settings, profile, BASE_CELL_GAP_DIPS).max(min_icon_gap_with(profile))
+}
+
+#[allow(dead_code)]
 pub fn shell_gap(settings: &DockSettings) -> f32 {
-    gap_for(settings, SHELL_GAP_DIPS).max(min_icon_gap(settings))
+    shell_gap_with(settings, size_profile(settings))
 }
 
+pub fn shell_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
+    gap_for_with(settings, profile, SHELL_GAP_DIPS).max(min_icon_gap_with(profile))
+}
+
+#[allow(dead_code)]
 pub fn widget_gap(settings: &DockSettings) -> f32 {
+    widget_gap_with(settings, size_profile(settings))
+}
+
+pub fn widget_gap_with(settings: &DockSettings, profile: SizeProfile) -> f32 {
     // Widget cards fill their cells, so they cannot overlap like icon cells.
-    gap_for(settings, WIDGET_GAP_DIPS).max(MIN_CARD_GAP_DIPS)
+    gap_for_with(settings, profile, WIDGET_GAP_DIPS).max(MIN_CARD_GAP_DIPS)
 }
 
 /// Width of `count` equal cells separated by `gap` (no trailing gap).
@@ -289,6 +173,7 @@ pub fn section_width(cell: f32, gap: f32, count: usize) -> f32 {
 
 /// Total content width of the four dock sections, including both inner edges.
 /// Shared by pill auto-sizing and the scroll viewport so they cannot drift.
+#[cfg(test)]
 pub fn content_strip_width(shell_w: f32, apps_w: f32, widgets_w: f32, trail_w: f32) -> f32 {
     content_strip_width_with_edge_pad(shell_w, apps_w, widgets_w, trail_w, CONTENT_EDGE_PAD_DIPS)
 }
@@ -304,6 +189,7 @@ pub(crate) fn content_strip_width_with_edge_pad(
 }
 
 /// DIP rect of a shell cell centered on `center_x` (anchor/hit-test/draw parity).
+#[cfg(test)]
 pub fn centered_shell_rect(
     center_x: f32,
     base: f32,
@@ -386,23 +272,10 @@ pub fn scroll_offset_for_visible_rect(
 pub const SLOT_EXPANSION_FACTOR: f32 = 0.95;
 pub const MAX_LIFT_DIPS: f32 = 4.0;
 pub const MIN_NO_OVERLAP_GAP_DIPS: f32 = 4.0;
-pub const SPRING_STIFFNESS: f32 = 280.0;
-pub const SPRING_DAMPING: f32 = 30.0;
 /// Crisp tracking spring while the pointer is over the apps strip.
 pub const HOVER_SPRING_STIFFNESS: f32 = 500.0;
-/// Softer decay once the pointer leaves (critically damped, no overshoot).
-pub const RELEASE_SPRING_STIFFNESS: f32 = SPRING_STIFFNESS;
 /// Sum of the raised-cosine weights across a full magnification arch.
 pub const FULL_ARCH_WEIGHT_SUM: f32 = 2.8;
-
-/// Feature flag living in `DockSettings.extra`. Vertical docking is the default;
-/// a JSON `"enable_vertical_dock": false` forces every edge back to `Bottom`.
-pub fn vertical_dock_enabled(settings: &DockSettings) -> bool {
-    match settings.extra.get("enable_vertical_dock") {
-        Some(serde_json::Value::Bool(v)) => *v,
-        _ => true,
-    }
-}
 
 /// `DockSettings.NotificationBadgesEnabled` (default on). The value is a
 /// typed settings field; an unknown `extra` key must never override it.
@@ -495,6 +368,51 @@ impl DockAxis {
             Self::Vertical => (rect.0, rect.2),
         }
     }
+
+    /// Involution mapping logical main <-> physical main across `container`
+    /// (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_main_x(self, container: (f32, f32), x: f32) -> f32 {
+        mirror_main_x(self, container, x)
+    }
+
+    /// Involution mapping a logical main-axis span `[l, r]` <-> physical span
+    /// across `container` (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_main_span(self, container: (f32, f32), l: f32, r: f32) -> (f32, f32) {
+        mirror_main_span(self, container, l, r)
+    }
+
+    /// Involution mapping a logical client `DipRect` <-> physical `DipRect`
+    /// across `container` (`(start, end)`) for horizontal RTL docks.
+    #[inline]
+    pub(crate) fn phys_rect(
+        self,
+        container: (f32, f32),
+        rect: crate::dock::DipRect,
+    ) -> crate::dock::DipRect {
+        if rtl_horizontal(self) {
+            (
+                container.0 + container.1 - rect.2,
+                rect.1,
+                container.0 + container.1 - rect.0,
+                rect.3,
+            )
+        } else {
+            rect
+        }
+    }
+
+    /// Mirrors a horizontal item starting at logical `x` with width `w` across
+    /// `container`, returning its physical left edge (no-op for LTR/vertical).
+    #[inline]
+    pub(crate) fn phys_x_from_width(self, container: (f32, f32), x: f32, w: f32) -> f32 {
+        if rtl_horizontal(self) {
+            container.0 + container.1 - (x + w)
+        } else {
+            x
+        }
+    }
 }
 
 pub fn axis_for_edge(edge: DockEdge) -> DockAxis {
@@ -504,17 +422,94 @@ pub fn axis_for_edge(edge: DockEdge) -> DockAxis {
     }
 }
 
-pub fn is_vertical(edge: DockEdge) -> bool {
-    axis_for_edge(edge) == DockAxis::Vertical
+/// True when the dock lays out horizontally in a right-to-left UI locale.
+/// Vertical docks and physical screen edges are intentionally excluded.
+#[inline]
+pub(crate) fn rtl_horizontal(axis: DockAxis) -> bool {
+    axis == DockAxis::Horizontal && opentaskbar_ui::direction::direction().is_rtl()
 }
 
-/// Scale origin: bottom-center on the bottom dock, icon-center on side docks.
-pub fn icon_scale_origin(edge: DockEdge) -> (f32, f32) {
-    if is_vertical(edge) {
-        (0.5, 0.5)
+/// Pure involution mapping logical main <-> physical main across `span`
+/// (`(start, end)`) for a given `direction` on horizontal docks only.
+#[inline]
+pub(crate) fn mirror_main_x_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    span: (f32, f32),
+    x: f32,
+) -> f32 {
+    if axis == DockAxis::Horizontal && direction.is_rtl() {
+        span.0 + span.1 - x
     } else {
-        (0.5, 1.0)
+        x
     }
+}
+
+/// Pointer position on the chip in logical `rect` and the chip's size, both in chip DIPs.
+/// Chips with inline controls are painted in one order in every language, so on a
+/// right-to-left dock their zones count from the physical left edge as well.
+pub(crate) fn chip_point_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    container: (f32, f32),
+    rect: crate::dock::DipRect,
+    fit: f32,
+    (mx, my): (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let left = mirror_main_span_for(axis, direction, container, rect.0, rect.2).0;
+    (
+        ((mx - left) / fit, (my - rect.1) / fit),
+        ((rect.2 - rect.0) / fit, (rect.3 - rect.1) / fit),
+    )
+}
+
+/// Involution mapping logical main <-> physical main across `span` (`(start, end)`)
+/// for horizontal RTL docks. Returns `x` unchanged in LTR and on vertical docks.
+#[inline]
+pub(crate) fn mirror_main_x(axis: DockAxis, span: (f32, f32), x: f32) -> f32 {
+    mirror_main_x_for(axis, opentaskbar_ui::direction::direction(), span, x)
+}
+
+/// Pure involution mapping a logical main-axis span `[x0, x1]` <-> physical
+/// `[p0, p1]` across `container` (`(start, end)`) for a given `direction`.
+#[inline]
+pub(crate) fn mirror_main_span_for(
+    axis: DockAxis,
+    direction: opentaskbar_ui::direction::Direction,
+    container: (f32, f32),
+    x0: f32,
+    x1: f32,
+) -> (f32, f32) {
+    if axis == DockAxis::Horizontal && direction.is_rtl() {
+        (
+            container.0 + container.1 - x1,
+            container.0 + container.1 - x0,
+        )
+    } else {
+        (x0, x1)
+    }
+}
+
+/// Involution mapping a logical main-axis span `[x0, x1]` <-> physical `[p0, p1]`
+/// across `container` (`(start, end)`) for horizontal RTL docks.
+#[inline]
+pub(crate) fn mirror_main_span(
+    axis: DockAxis,
+    container: (f32, f32),
+    x0: f32,
+    x1: f32,
+) -> (f32, f32) {
+    mirror_main_span_for(
+        axis,
+        opentaskbar_ui::direction::direction(),
+        container,
+        x0,
+        x1,
+    )
+}
+
+pub fn is_vertical(edge: DockEdge) -> bool {
+    axis_for_edge(edge) == DockAxis::Vertical
 }
 
 /// Sign that turns a positive bounce height into motion away from the screen
@@ -538,13 +533,36 @@ pub fn hide_offset(edge: DockEdge, cross_size_dips: f32) -> f32 {
     }
 }
 
-/// Picks the effective edge: `enable_vertical_dock = false` degrades to `Bottom`.
-pub fn effective_edge(settings: &DockSettings) -> DockEdge {
-    if vertical_dock_enabled(settings) {
-        settings.edge
+/// Computes the horizontal window origin along a bottom dock's monitor for a
+/// normalized `0.0..=1.0` ratio, keeping the window inside `[monitor.left, monitor.right]`
+/// with `margin_px` edge inset whenever the dock is narrower than the inset span.
+pub fn horizontal_dock_origin_x(
+    monitor: &MonitorInfo,
+    window_w: i32,
+    margin_px: i32,
+    ratio: f32,
+) -> i32 {
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
     } else {
-        DockEdge::Bottom
+        0.5
+    };
+    let max_unclamped = monitor.right - window_w;
+    if max_unclamped <= monitor.left {
+        return monitor.left;
     }
+    let centered = monitor.left + (monitor.width() - window_w) / 2;
+    if (ratio - 0.5).abs() < f32::EPSILON {
+        return centered.clamp(monitor.left, max_unclamped);
+    }
+    let margin = margin_px.max(0);
+    let min_x = (monitor.left + margin).min(centered);
+    let max_x = (monitor.right - window_w - margin)
+        .max(centered)
+        .min(max_unclamped);
+    let span = (max_x - min_x).max(0);
+    let x = min_x + (span as f32 * ratio).round() as i32;
+    x.clamp(monitor.left, max_unclamped)
 }
 
 /// Computes exact signed physical window coordinates for a monitor.
@@ -552,8 +570,26 @@ pub fn effective_edge(settings: &DockSettings) -> DockEdge {
 /// `cross_dips` is its thickness (height on Bottom, width on Left/Right).
 pub fn window_rect_for_edge(
     edge: DockEdge,
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     position: DockPosition,
+    along_dips: f32,
+    cross_dips: f32,
+    margin_px: i32,
+    full_width: bool,
+) -> (i32, i32, i32, i32) {
+    window_rect_for_edge_with_ratio(
+        edge, monitor, position, None, along_dips, cross_dips, margin_px, full_width,
+    )
+}
+
+/// Same as [`window_rect_for_edge`] with an optional per-display normalized
+/// horizontal ratio (`0.0..=1.0`) for bottom docks.
+#[allow(clippy::too_many_arguments)]
+pub fn window_rect_for_edge_with_ratio(
+    edge: DockEdge,
+    monitor: &MonitorInfo,
+    position: DockPosition,
+    horizontal_ratio: Option<f32>,
     along_dips: f32,
     cross_dips: f32,
     margin_px: i32,
@@ -592,23 +628,20 @@ pub fn window_rect_for_edge(
             along_px.max(1)
         };
         let h = cross_px;
-        let x = match position {
-            DockPosition::Left => monitor.left + margin_px,
-            DockPosition::Center | DockPosition::Unknown => {
-                monitor.left + (monitor.width() - w) / 2
-            }
-            DockPosition::Right => monitor.right - w - margin_px,
-        };
+        let ratio = horizontal_ratio.unwrap_or_else(|| position.horizontal_ratio());
+        let x = horizontal_dock_origin_x(monitor, w, margin_px, ratio);
         (x, monitor.bottom - h, w, h)
     }
 }
 
+#[cfg(test)]
 /// Returns `(start, size)` of the dock's main axis inside a physical rect.
 pub fn axis_extent(edge: DockEdge, rect: (i32, i32, i32, i32)) -> (i32, i32) {
     let (x, y, w, h) = rect;
     if is_vertical(edge) { (y, h) } else { (x, w) }
 }
 
+#[cfg(test)]
 /// Returns `(start, size)` of the dock's cross axis inside a physical rect.
 pub fn cross_extent(edge: DockEdge, rect: (i32, i32, i32, i32)) -> (i32, i32) {
     let (x, y, w, h) = rect;
@@ -653,7 +686,7 @@ pub fn show_desktop_strip_rect(
 }
 
 /// True when a cursor (physical pixels) lies in the auto-hide edge-trigger strip.
-pub fn is_at_edge_trigger(edge: DockEdge, monitor: MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
+pub fn is_at_edge_trigger(edge: DockEdge, monitor: &MonitorInfo, x: i32, y: i32, dpi: f32) -> bool {
     let in_monitor =
         x >= monitor.left && x <= monitor.right && y >= monitor.top && y <= monitor.bottom;
     if !in_monitor {
@@ -680,37 +713,6 @@ pub fn side_dock_height_dips(
     let natural = cell_dips * count + chrome_dips + 24.0 + desktop_inset;
     let available = available_dips.max(MIN_CELL_SIZE_DIPS);
     natural.clamp((MIN_CELL_SIZE_DIPS + chrome_dips).min(available), available)
-}
-
-/// Window classes that must never be treated as overlapping application windows.
-pub fn is_shell_overlay_class(class_name: &str) -> bool {
-    matches!(
-        class_name.to_ascii_lowercase().as_str(),
-        "progman"
-            | "workerw"
-            | "shell_traywnd"
-            | "shell_secondarytraywnd"
-            | "xamlexplorerhostislandwindow"
-            | "multitaskingviewframe"
-            | "taskswitcherwnd"
-            // Windows 10/11 Start flyout and its light-dismiss surface. Without these,
-            // smart auto-hide sees Start as an overlapping app window.
-            | CORE_WINDOW_CLASS
-            | "startmenusizingframe"
-            | "shell_lightdismissoverlay"
-    )
-}
-
-/// `is_shell_overlay_class` with host validation for `Windows.UI.Core.CoreWindow`.
-/// Any UWP app can own a CoreWindow, so the class alone must not mark it as a
-/// shell overlay: only the Start / ShellExperienceHost processes qualify.
-/// WS-B's `win32_ex::is_shell_overlay` is the single Win32 call site; this pure
-/// helper documents the policy and keeps it unit testable.
-pub fn is_shell_overlay_class_for_host(class: &str, trusted_start_host: bool) -> bool {
-    if class.trim().eq_ignore_ascii_case(CORE_WINDOW_CLASS) {
-        return trusted_start_host;
-    }
-    is_shell_overlay_class(class)
 }
 
 /// `WM_APP_WINKEY_REVEAL` posts from the low-level hook must ignore injected
@@ -833,6 +835,115 @@ pub fn win_tap_decide(state: &mut Option<BufferedWinKey>, event: WinTapEvent) ->
     WinTapAction::Pass
 }
 
+/// Latch bit of one digit virtual key (`0` for anything else).
+#[must_use]
+pub const fn win_slot_latch_bit(vk_code: u32) -> u16 {
+    if vk_code >= 0x30 && vk_code <= 0x39 {
+        1 << (vk_code - 0x30)
+    } else {
+        0
+    }
+}
+
+/// True when `vk_code` is an auto-repeat of a `Win+digit` press the hook
+/// already dispatched. `latch` is the bitmask of dispatched digits.
+#[must_use]
+pub const fn win_slot_is_repeat(latch: u16, vk_code: u32) -> bool {
+    latch & win_slot_latch_bit(vk_code) != 0
+}
+
+/// Phase of one `D` press seen by the hook. `Repeat` is an auto-repeat of a
+/// press the hook already owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopKeyPhase {
+    Down,
+    Repeat,
+    Up,
+}
+
+/// One keyboard event considered by the `Win+D` interception in
+/// [`crate::dock::run::win_key_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShowDesktopShortcutEvent {
+    pub mode: ShowDesktopMode,
+    pub vk: u32,
+    pub d_vk: u32,
+    pub phase: ShowDesktopKeyPhase,
+    /// The event was produced by software (`LLKHF_INJECTED`), including our own
+    /// replayed Win key and mask key.
+    pub injected: bool,
+    /// The Windows key is physically held or was swallowed by this hook.
+    pub win_held: bool,
+    /// Ctrl, Shift or Alt is held: the chord belongs to the shell or the app.
+    pub modifier: bool,
+}
+
+/// What `win_key_hook` does with one `Win+D` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShowDesktopShortcutAction {
+    /// Leave the event to Windows and to the rest of the hook.
+    Pass,
+    /// Own the event: dispatch one Show Desktop operation for the target monitor.
+    Dispatch,
+    /// Auto-repeat of an already dispatched press: swallow without dispatching.
+    SwallowRepeat,
+}
+
+/// Pure `Win+D` interception table. Only a physical `D` key-down with Win held
+/// and no other modifier is owned; key-ups, injected events and every other key
+/// pass. In the native mode nothing is ever owned, so Windows keeps handling
+/// its global Show Desktop.
+#[must_use]
+pub fn show_desktop_shortcut_decide(event: ShowDesktopShortcutEvent) -> ShowDesktopShortcutAction {
+    if event.injected || event.vk != event.d_vk || !event.mode.intercepts_win_d() {
+        return ShowDesktopShortcutAction::Pass;
+    }
+    match event.phase {
+        ShowDesktopKeyPhase::Up => ShowDesktopShortcutAction::Pass,
+        ShowDesktopKeyPhase::Repeat => ShowDesktopShortcutAction::SwallowRepeat,
+        ShowDesktopKeyPhase::Down if !event.win_held || event.modifier => {
+            ShowDesktopShortcutAction::Pass
+        }
+        ShowDesktopKeyPhase::Down => ShowDesktopShortcutAction::Dispatch,
+    }
+}
+
+/// Monitor a `Win+D` press targets. `None` means the press is not owned by
+/// OpenTaskbar (native Windows behavior). `cursor_monitor` is the monitor under
+/// the pointer; `active_window_monitor` is the monitor of the eligible
+/// foreground application window, `0` when none exists. A result of `0` lets
+/// the receiving Dock fall back to its own monitor.
+#[must_use]
+pub fn show_desktop_shortcut_target(
+    mode: ShowDesktopMode,
+    cursor_monitor: usize,
+    active_window_monitor: usize,
+) -> Option<usize> {
+    match mode {
+        ShowDesktopMode::WindowsDefault | ShowDesktopMode::Unknown => None,
+        ShowDesktopMode::MonitorUnderCursor => Some(cursor_monitor),
+        ShowDesktopMode::ActiveWindowMonitor => Some(if active_window_monitor != 0 {
+            active_window_monitor
+        } else {
+            cursor_monitor
+        }),
+    }
+}
+
+/// Whether a settings change stops `Win+D` interception. Such a transition
+/// must restore the outstanding Show Desktop sessions first: Windows' native
+/// Show Desktop keeps no record of the windows this engine minimized, so they
+/// would otherwise stay minimized behind a key that can no longer restore
+/// them. Moving between interception modes (or into interception) keeps the
+/// sessions reachable and changes nothing.
+#[must_use]
+pub fn show_desktop_mode_change_needs_restore(
+    previous: ShowDesktopMode,
+    next: ShowDesktopMode,
+) -> bool {
+    previous.intercepts_win_d() && !next.intercepts_win_d()
+}
+
 /// Single decision table for the Win-key reveal and its grace window: a Win tap
 /// reveals the dock whenever the option is on. Fullscreen apps suppress the dock
 /// in *every* `AutoHideMode` — including the default `AutoHideMode::Disabled` —
@@ -863,7 +974,10 @@ pub fn anchor_from_window_rect(
     button: (f32, f32, f32, f32),
     dpi: f32,
 ) -> (i32, i32, i32, i32) {
-    let scale = dpi.max(1.0);
+    // Same floor as the other DPI consumers (wndproc, autohide, island): the
+    // combined Windows DPI x dock multiplier is a valid 0.5 on a 50% dock at
+    // 100% Windows scale, and the button is painted at that scale too.
+    let scale = dpi.max(0.5);
     let (left, top, _, _) = window;
     let (bl, bt, br, bb) = button;
     (
@@ -877,7 +991,7 @@ pub fn anchor_from_window_rect(
 /// Fullscreen detection used to suppress the secondary strip / island on a game.
 pub fn is_full_screen_on_monitor(
     win: (i32, i32, i32, i32),
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     tolerance_px: i32,
 ) -> bool {
     let (x, y, w, h) = win;
@@ -887,16 +1001,18 @@ pub fn is_full_screen_on_monitor(
         && y + h >= monitor.bottom - tolerance_px
 }
 
-/// Whether the secondary monitor needs its own AppBar shelf (`SecondaryDockWindow.NeedsOwnShelf`).
+#[cfg(test)]
 pub fn needs_own_shelf(existing_shelf_px: i32, dpi: f32, shelf_dips: f32) -> bool {
     needed_shelf_px(shelf_dips, dpi) > existing_shelf_px
 }
 
+#[cfg(test)]
 pub fn needed_shelf_px(shelf_dips: f32, dpi: f32) -> i32 {
     (shelf_dips * dpi.max(0.01)).round() as i32
 }
 
 /// Missing shelf pixels the secondary dock must reserve.
+#[cfg(test)]
 pub fn missing_shelf_pixels(shelf_dips: f32, existing_shelf_px: i32, dpi: f32) -> i32 {
     (needed_shelf_px(shelf_dips, dpi) - existing_shelf_px).max(0)
 }
@@ -908,5 +1024,92 @@ pub fn appbar_position_flags(edge: DockEdge) -> u32 {
         DockEdge::Left => 0x0040,
         DockEdge::Right => 0x0042,
         DockEdge::Bottom | DockEdge::Unknown => 3,
+    }
+}
+
+#[cfg(test)]
+mod dock_axis_rtl_tests {
+    use super::*;
+
+    #[test]
+    fn chip_points_count_from_the_physical_left_edge_in_both_directions() {
+        use opentaskbar_ui::direction::Direction;
+
+        // A 100 DIP chip at 2x near the start of a dock from 40 to 1040.
+        let (dock, chip, fit) = ((40.0, 1040.0), (60.0, 10.0, 260.0, 90.0), 2.0);
+        let point =
+            |axis, direction, pointer| chip_point_for(axis, direction, dock, chip, fit, pointer);
+        let horizontal = DockAxis::Horizontal;
+        assert_eq!(
+            point(horizontal, Direction::Ltr, (80.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        // Right to left, the same chip is drawn from 820 to 1020.
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (840.0, 50.0)),
+            ((10.0, 20.0), (100.0, 40.0))
+        );
+        assert_eq!(
+            point(horizontal, Direction::Rtl, (1020.0, 50.0)).0,
+            (100.0, 20.0)
+        );
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            assert_eq!(
+                point(DockAxis::Vertical, direction, (80.0, 50.0)).0,
+                (10.0, 20.0)
+            );
+        }
+    }
+    use opentaskbar_ui::direction::Direction;
+
+    #[test]
+    fn horizontal_rtl_involution_round_trips_points_and_spans() {
+        let span = (100.0, 900.0);
+        let p = 140.0;
+        let mirrored = mirror_main_x_for(DockAxis::Horizontal, Direction::Rtl, span, p);
+        assert_eq!(mirrored, 860.0);
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Horizontal, Direction::Rtl, span, mirrored),
+            p
+        );
+        let cell = (120.0, 168.0);
+        let m_cell =
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, cell.0, cell.1);
+        assert_eq!(m_cell, (832.0, 880.0));
+        assert_eq!(
+            mirror_main_span_for(
+                DockAxis::Horizontal,
+                Direction::Rtl,
+                span,
+                m_cell.0,
+                m_cell.1
+            ),
+            cell
+        );
+    }
+
+    #[test]
+    fn ltr_and_vertical_axes_stay_unmirrored() {
+        let span = (-1920.0, -920.0);
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Horizontal, Direction::Ltr, span, -1800.0),
+            -1800.0
+        );
+        assert_eq!(
+            mirror_main_x_for(DockAxis::Vertical, Direction::Rtl, span, -1800.0),
+            -1800.0
+        );
+        assert_eq!(
+            mirror_main_span_for(DockAxis::Vertical, Direction::Rtl, span, -1800.0, -1750.0),
+            (-1800.0, -1750.0)
+        );
+        // Negative multi-monitor horizontal coordinates mirror cleanly around their span.
+        let neg_m =
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, -1800.0, -1750.0);
+        assert_eq!(neg_m, (-1090.0, -1040.0));
+        assert_eq!(
+            mirror_main_span_for(DockAxis::Horizontal, Direction::Rtl, span, neg_m.0, neg_m.1),
+            (-1800.0, -1750.0)
+        );
     }
 }

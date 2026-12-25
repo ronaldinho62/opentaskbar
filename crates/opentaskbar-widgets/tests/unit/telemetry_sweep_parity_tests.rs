@@ -79,6 +79,29 @@ fn chinese_calendar_dates_follow_year_month_day_weekday_order() {
 }
 
 #[test]
+fn chinese_month_day_weekday_spells_the_weekday_out() {
+    // The short weekday alone is a bare numeral in Chinese ("五"), not a weekday.
+    for culture in ["zh-CN", "zh-TW"] {
+        let short = opentaskbar_core::i18n::weekday_short(culture, 5);
+        assert_eq!(short, "五");
+        assert_eq!(
+            format_month_day_weekday(culture, 12, 11, &short),
+            "12/11 星期五"
+        );
+        let sunday = opentaskbar_core::i18n::weekday_short(culture, 0);
+        assert_eq!(
+            format_month_day_weekday(culture, 1, 3, &sunday),
+            "1/3 星期日"
+        );
+    }
+    assert_eq!(
+        format_month_day_weekday("en-US", 12, 11, "Fri"),
+        "12/11 Fri"
+    );
+    assert_eq!(format_month_day_weekday("ja-JP", 12, 11, "金"), "12/11 金");
+}
+
+#[test]
 fn weather_forecast_labels_tomorrow_and_formats_fahrenheit() {
     let root = serde_json::json!({
         "daily": {
@@ -89,7 +112,7 @@ fn weather_forecast_labels_tomorrow_and_formats_fahrenheit() {
         }
     });
     let days = parse_weather_forecast(&root);
-    assert_eq!(days[0].0, loc::t("WeatherTomorrow"));
+    assert_eq!(days[0].0, loc::t(loc::Key::WeatherTomorrow));
     assert_eq!(
         format_temperature(10.0, TemperatureUnit::Fahrenheit),
         "50°F"
@@ -145,7 +168,10 @@ fn night_light_round_trip_preserves_explicit_usable() {
 
 #[test]
 fn ai_reset_countdown_handles_epoch_seconds() {
-    assert_eq!(countdown_from_unix(0, 100), Some(loc::t("Expired")));
+    assert_eq!(
+        countdown_from_unix(0, 100),
+        Some(loc::t(loc::Key::Expired).to_owned())
+    );
     assert_eq!(countdown_from_unix(3700, 100).as_deref(), Some("1h 0m"));
 }
 
@@ -195,7 +221,7 @@ fn prayer_countdown_switches_between_minutes_and_hours() {
     let mut settings = DockSettings::default();
     assert_eq!(
         prayer_remaining_text(&settings, 251),
-        loc::t_fmt("PrayerRemaining", &["251"])
+        loc::t(loc::Key::PrayerRemaining.args(&["251"]))
     );
     settings.extra.insert(
         PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
@@ -203,36 +229,15 @@ fn prayer_countdown_switches_between_minutes_and_hours() {
     );
     assert_eq!(
         prayer_remaining_text(&settings, 251),
-        loc::t_fmt("PrayerRemainingHoursLeft", &["4", "11"])
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&["4", "11"]))
     );
     assert_eq!(
         prayer_remaining_text(&settings, 60),
-        loc::t_fmt("PrayerRemainingHoursLeft", &["1", "0"])
+        loc::t(loc::Key::PrayerRemainingHoursLeft.args(&["1", "0"]))
     );
     assert_eq!(
         prayer_remaining_text(&settings, 59),
-        loc::t_fmt("PrayerRemainingMinutesLeft", &["59"])
-    );
-}
-
-#[test]
-fn prayer_short_countdown_drops_the_left_wording() {
-    let mut settings = DockSettings::default();
-    assert_eq!(
-        super::prayer::prayer_remaining_short_text(&settings, 251),
-        loc::t_fmt("PrayerRemainingMinutesShort", &["251"])
-    );
-    settings.extra.insert(
-        PRAYER_COUNTDOWN_HOURS_SETTING.to_owned(),
-        serde_json::json!(true),
-    );
-    assert_eq!(
-        super::prayer::prayer_remaining_short_text(&settings, 201),
-        loc::t_fmt("PrayerRemainingHoursShort", &["3", "21"])
-    );
-    assert_eq!(
-        super::prayer::prayer_remaining_short_text(&settings, 59),
-        loc::t_fmt("PrayerRemainingMinutesShort", &["59"])
+        loc::t(loc::Key::PrayerRemainingMinutesLeft.args(&["59"]))
     );
 }
 
@@ -376,6 +381,21 @@ fn day_progress_respects_leap_year_and_first_day_of_week() {
     let (_, week_mon, _, _) = day_progress_for(2026, 11, 29, 0, 0, 0, 1);
     assert!((week_sun - 0.0).abs() < 0.001);
     assert!((week_mon - 6.0 / 7.0).abs() < 0.001);
+}
+
+#[test]
+fn period_remaining_days_follow_calendar_boundaries() {
+    let leap_day = day_progress_detail_for(2024, 2, 29, 4, 12, 0, 1);
+    assert_eq!(leap_day.month_remaining_days(), 0);
+    assert_eq!(leap_day.year_remaining_days(), 306);
+    assert!((leap_day.month_ratio - 28.5 / 29.0).abs() < 0.001);
+    let sunday = day_progress_detail_for(2023, 12, 31, 0, 23, 59, 1);
+    assert_eq!(sunday.week_remaining_days(), 0);
+    assert_eq!(sunday.year_remaining_days(), 0);
+    let monday = day_progress_detail_for(2024, 1, 1, 1, 0, 0, 1);
+    assert_eq!(monday.week_remaining_days(), 6);
+    assert_eq!(monday.month_remaining_days(), 30);
+    assert_eq!(monday.year_remaining_days(), 365);
 }
 
 #[test]
@@ -704,14 +724,6 @@ fn claude_slot_follows_the_shown_account_whatever_changed_it() {
     // Aligning again changes nothing.
     align_claude_slot(&mut cache, Some(&ana));
     assert_eq!(cache.providers["aiusage_claude"].credential_id, "ana");
-}
-
-#[test]
-fn clock_numeric_date_with_two_digit_year_and_dots() {
-    assert_eq!(
-        format_date_parts(2026, 12, 12, ClockDateFormat::DdMmYyDots),
-        "12.12.26"
-    );
 }
 
 #[test]

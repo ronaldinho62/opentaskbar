@@ -1,7 +1,10 @@
 name: CodeQL
 
-# Fast default queries on PRs; extended security queries on master, scheduled
-# and manual runs. Keep both language categories stable for code scanning.
+# One query suite everywhere: pull requests must enforce the same
+# security-extended coverage as master, scheduled and manual runs, otherwise a
+# PR can be green while master analysis still reports its flows. The suite
+# changes analysis depth only; the build and the number of scans stay the same.
+# Keep both language categories stable for code scanning.
 on:
   push:
     branches: [master]
@@ -66,14 +69,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: rust
-          queries: ${{ github.event_name != 'pull_request' && 'security-extended' || '' }}
+          queries: security-extended
           build-mode: none
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: '/language:rust'
 
@@ -93,16 +96,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: c-cpp
-          queries: ${{ github.event_name != 'pull_request' && 'security-extended' || '' }}
+          queries: security-extended
           build-mode: manual
 
-      - name: Build native watchdog (x64)
-        run: cargo build --locked -p opentaskbar-shell --target-dir artifacts/tmp/watchdog-codeql
+      - name: Build native watchdog and updater (x64)
+        run: cargo build --locked -p opentaskbar-shell -p opentaskbar-platform --target-dir artifacts/tmp/watchdog-codeql
 
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: '/language:c-cpp'

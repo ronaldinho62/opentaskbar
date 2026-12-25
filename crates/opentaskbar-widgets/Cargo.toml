@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [lints]
 workspace = true
 
@@ -16,10 +19,10 @@ workspace = true
 store = []
 
 [dependencies]
+base64.workspace = true
 opentaskbar-core = { path = "../opentaskbar-core" }
 
 [target.'cfg(windows)'.dependencies]
-base64.workspace = true
 image = { workspace = true, features = ["bmp", "ico", "jpeg", "png"] }
 opentaskbar-platform = { path = "../opentaskbar-platform" }
 serde.workspace = true
@@ -30,6 +33,7 @@ windows = { workspace = true, features = [
   "Media_Control",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_System_Com",
@@ -37,6 +41,7 @@ windows = { workspace = true, features = [
   "Win32_UI_Shell",
   "Win32_UI_Shell_PropertiesSystem",
 ] }
+windows-future = "0.3"
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Globalization",

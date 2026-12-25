@@ -1,4 +1,3 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::assigning_clones,
     clippy::cast_lossless,
@@ -8,11 +7,11 @@
 use crate::telemetry::*;
 
 // ============================================================================================
-// WS-G additions: full AI detail, GPU meter, forecast helpers and media seek.
+// additions: full AI detail, GPU meter, forecast helpers and media seek.
 // ============================================================================================
 
 // ============================================================================================
-// Full AI detail (`AiUsageService.Parse` parity — used by WS-C's AI flyout).
+// Full AI detail (`AiUsageService.Parse` parity — used by The AI flyout).
 // ============================================================================================
 
 /// Pay-as-you-go spend block (`AiUsageSpend`).
@@ -31,7 +30,7 @@ pub struct AiUsageShare {
     pub used: f32,
 }
 
-/// Complete parsed usage for a single provider (`AiUsageReport` flattened for WS-C).
+/// Complete parsed usage for a single provider (`AiUsageReport` flattened for).
 #[derive(Clone, Debug, Default)]
 pub struct AiFullDetail {
     pub provider_id: String,
@@ -307,37 +306,16 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             }
         }
         "aiusage_opencode" | "opencode" => {
-            let mut best: Option<(f32, String, Option<i64>)> = None;
-            for (keys, label) in [
-                (&["rolling5h", "rollingUsage", "five_hour"][..], "1h"),
-                (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
-                (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
-            ] {
-                for k in keys {
-                    if let Some(w) = full_obj(&root, k)
-                        && let Some(used) = full_pct(
-                            w,
-                            &["usagePercent", "used_percent", "utilization", "percent"],
-                        )
-                    {
-                        let ms =
-                            full_unix_ms(w, &["resetsAt", "reset_at", "resetTime"]).or_else(|| {
-                                full_num(w, "resetInSec")
-                                    .map(|s| now_unix_ms() + (s * 1000.0) as i64)
-                            });
-                        let candidate = (used, label.to_owned(), ms);
-                        if best.as_ref().is_none_or(|b| candidate.0 >= b.0) {
-                            best = Some(candidate);
-                        }
-                        break;
-                    }
-                }
-            }
-            let (used, label, ms) = best?;
-            out.used = used;
-            out.label = label;
-            out.reset_unix_ms = ms;
-            out.reset_text = full_reset_from_ms(ms);
+            let windows: Vec<_> = super::ai::opencode_windows(&root).collect();
+            let best = windows
+                .iter()
+                .max_by(|a, b| a.used.total_cmp(&b.used))
+                .cloned()?;
+            out.used = best.used;
+            out.label = best.label;
+            out.reset_unix_ms = best.reset_unix_ms;
+            out.reset_text = best.reset_text;
+            out.windows = windows;
             out.plan = full_plan_label(
                 full_str(&root, "plan")
                     .or_else(|| full_str(&root, "plan_type"))
@@ -345,7 +323,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             );
             out.limit_reached = full_bool(&root, "limit_reached")
                 || full_bool(&root, "limitReached")
-                || used >= 1.0;
+                || out.used >= 1.0;
         }
         "aiusage_copilot" | "copilot" => {
             let premium = full_obj(&root, "quota_snapshots")
@@ -354,7 +332,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .and_then(|p| full_num(p, "percent_remaining"))
                 .map(|rem| ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32)?;
             out.used = used;
-            out.label = loc::t("AiUsageMonthly");
+            out.label = loc::t(loc::Key::AiUsageMonthly).to_owned();
             let raw_reset = full_str(&root, "quota_reset_date_utc")
                 .or_else(|| full_str(&root, "quota_reset_date"));
             let ms = parse_reset_ms(raw_reset.as_deref());
@@ -370,7 +348,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let data = full_obj(&root, "data")?;
             let balance = full_num(data, "available_balance")?;
             out.credits = Some(balance);
-            out.label = loc::t("AiUsageBalance");
+            out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
             out.plan = Some(format!("${balance:.2}"));
             out.limit_reached = balance <= 0.0;
             out.used = f32::from(out.limit_reached);
@@ -380,7 +358,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             ] {
                 if let Some(value) = full_num(data, key) {
                     out.balance_rows
-                        .push((loc::t(label), format!("${value:.2}")));
+                        .push((loc::t(label).to_owned(), format!("${value:.2}")));
                 }
             }
         }
@@ -388,12 +366,14 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             let included = &root["included"];
             let purchased = full_num(&root["purchased"], "balance_usd");
             if let Some(value) = purchased {
-                out.balance_rows
-                    .push((loc::t("AiUsagePurchased"), format!("${value:.2}")));
+                out.balance_rows.push((
+                    loc::t(loc::Key::AiUsagePurchased).to_owned(),
+                    format!("${value:.2}"),
+                ));
             }
             if let Some(balance) = full_num(included, "balance_usd") {
                 out.credits = Some(balance);
-                out.label = loc::t("AiUsageBalance");
+                out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
                 out.plan = Some(format!("${balance:.2}"));
                 out.credit_ratio = full_num(included, "allowance_usd")
                     .filter(|v| *v > 0.0)
@@ -452,7 +432,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 .or_else(|| full_str(info, "total_balance")?.parse::<f64>().ok())?;
             let currency = full_str(info, "currency").unwrap_or_else(|| "USD".to_owned());
             out.used = if balance <= 0.0 { 1.0 } else { 0.0 };
-            out.label = loc::t("AiUsageBalance");
+            out.label = loc::t(loc::Key::AiUsageBalance).to_owned();
             out.credits = Some(balance);
             out.plan = Some(format!("{balance:.2} {currency}"));
             out.reset_text = "—".to_owned();
@@ -468,7 +448,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             } else {
                 0.0
             };
-            out.label = loc::t("AiUsageCreditsLabel");
+            out.label = loc::t(loc::Key::AiUsageCreditsLabel).to_owned();
             out.credits = Some(remaining);
             out.plan = Some(format!("${remaining:.2}"));
             out.reset_text = "—".to_owned();
@@ -513,7 +493,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 || (period_hint.as_deref() != Some("INCLUDED_USAGE_PERIOD_MONTHLY")
                     && seconds.is_some_and(|s| (5 * 86_400..=9 * 86_400).contains(&s)));
             if weekly {
-                out.label = "7d".to_owned();
+                out.label = loc::t(loc::Key::AiUsageWeeklyShort).to_owned().clone();
             }
             let auto = full_num(usage, "autoPercentUsed");
             let api = full_num(usage, "apiPercentUsed");
@@ -522,7 +502,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
             {
                 if let Some(a) = auto {
                     out.breakdown.push(AiUsageShare {
-                        name: "Auto".to_owned(),
+                        name: loc::t(loc::Key::Automatic).to_owned().clone(),
                         used: (a / 100.0).clamp(0.0, 1.0) as f32,
                     });
                 }
@@ -542,7 +522,7 @@ pub fn parse_full_detail(json: &str, provider_id: &str) -> Option<AiFullDetail> 
                 &["used", "usedPercent", "utilization", "used_percent"],
             )?;
             out.used = used;
-            out.label = "5h".to_owned();
+            out.label = loc::t(loc::Key::AiUsageSessionShort).to_owned().clone();
             out.limit_reached = used >= 1.0 || full_bool(&root, "limit_reached");
         }
     }
@@ -561,16 +541,16 @@ pub fn parse_reset_ms(text: Option<&str>) -> Option<i64> {
     if let Ok(ms) = text.trim().parse::<i64>() {
         return full_unix_ms(&serde_json::json!({ "v": ms }), &["v"]);
     }
-    // ISO-8601 (`2026-11-25T16:30:00Z`) -> unix milliseconds (seconds precision is enough for UI).
-    let date = text.get(0..10)?;
-    let mut parts = date.split('-');
-    let y: i64 = parts.next()?.parse().ok()?;
-    let m: i64 = parts.next()?.parse().ok()?;
-    let d: i64 = parts.next()?.parse().ok()?;
-    let time = text.get(11..16).unwrap_or("00:00");
-    let mut tp = time.split(':');
-    let hh: i64 = tp.next()?.parse().ok()?;
-    let mm: i64 = tp.next()?.parse().ok()?;
-    let days = opentaskbar_core::days_from_civil(y, m, d);
-    Some((days * 86_400 + hh * 3600 + mm * 60) * 1000)
+    // Normalize minute-precision timestamps without discarding the UTC offset.
+    let text = text.trim();
+    if text.as_bytes().get(13) == Some(&b':')
+        && matches!(
+            text.as_bytes().get(16),
+            None | Some(b'Z' | b'z' | b'+' | b'-')
+        )
+    {
+        let (minute, zone) = text.split_at_checked(16)?;
+        return parse_iso8601_unix_secs(&format!("{minute}:00{zone}"))?.checked_mul(1000);
+    }
+    parse_iso8601_unix_secs(text)?.checked_mul(1000)
 }

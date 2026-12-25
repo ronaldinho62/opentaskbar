@@ -42,6 +42,7 @@ pub fn compute_no_overlap_max_scale(
         || cell_size <= 0.0
         || !visual_icon_size.is_finite()
         || visual_icon_size <= 0.0
+        || !configured_max.is_finite()
         || configured_max <= 1.0
     {
         return 1.0;
@@ -51,7 +52,10 @@ pub fn compute_no_overlap_max_scale(
     let combined_slope = 0.5 * (1.0 + neighbour_falloff);
     let margin = (cell_size - MIN_NO_OVERLAP_GAP_DIPS - visual_icon_size).max(0.0);
     let safe_delta = margin / (visual_icon_size * combined_slope);
-    (1.0 + safe_delta).clamp(1.08, configured_max)
+    // A user-sized peak below the default no-overlap floor must yield the
+    // requested scale, not invert the clamp bounds (which panics).
+    let floor = 1.08_f32.min(configured_max);
+    (1.0 + safe_delta).clamp(floor, configured_max)
 }
 
 pub fn free_expansion(maximum: f32, used: f32, scrollable_overflow: f32) -> f32 {
@@ -101,40 +105,24 @@ pub fn compute_target_scale(distance: f32, radius: f32, max_scale: f32) -> f32 {
     1.0 + (max_scale - 1.0) * compute_falloff(distance, radius)
 }
 
-/// Closed-form damped spring step: frame-rate independent, no oscillation.
-/// `omega = sqrt(k)`, `eta = c/2`; the damped frequency is `sqrt(omega^2 - eta^2)`.
-pub fn step_spring(
-    current: f32,
-    target: f32,
-    velocity: f32,
-    dt_seconds: f32,
-    max_scale: f32,
-) -> (f32, f32, bool) {
-    step_spring_with(
-        current,
-        target,
-        velocity,
-        dt_seconds,
-        max_scale,
-        SPRING_STIFFNESS,
-        SPRING_DAMPING,
-    )
-}
-
 /// `c = 2 * sqrt(k)`: the fastest response without any overshoot.
 pub fn critical_damping(stiffness: f32) -> f32 {
     2.0 * stiffness.max(0.0).sqrt()
 }
 
 /// `(stiffness, damping)` for the fisheye spring: crisp and critically damped
-/// while the pointer tracks the strip, softer (still critically damped) on exit.
+/// while the pointer tracks the strip (stepped every frame), then the shared
+/// `Fluid` tuning on exit, so the arch settles back with a soft, organic ease.
 pub fn fisheye_spring_params(hovering: bool) -> (f32, f32) {
-    let k = if hovering {
-        HOVER_SPRING_STIFFNESS
+    if hovering {
+        (
+            HOVER_SPRING_STIFFNESS,
+            critical_damping(HOVER_SPRING_STIFFNESS),
+        )
     } else {
-        RELEASE_SPRING_STIFFNESS
-    };
-    (k, critical_damping(k))
+        let (omega, zeta) = MotionPreset::Fluid.omega_zeta();
+        (omega * omega, 2.0 * zeta * omega)
+    }
 }
 
 /// Closed-form damped spring with explicit stiffness/damping. Handles the
@@ -200,22 +188,10 @@ pub fn step_spring_with(
 // General-purpose scalar spring (press, slide, auto-hide, indicators, hover).
 // ---------------------------------------------------------------------------
 
-/// Tuning of one [`step_scalar_spring`] animation channel.
-#[derive(Clone, Copy, Debug)]
-pub struct ScalarSpringParams {
-    /// Natural angular frequency in rad/s (e.g. 22.0..32.0).
-    pub omega: f32,
-    /// Damping ratio: below `0.999` is under-damped, otherwise critically damped.
-    pub zeta: f32,
-    /// Lowest value the spring may report.
-    pub min_bound: f32,
-    /// Highest value the spring may report.
-    pub max_bound: f32,
-    /// Strict finite settle position cutoff.
-    pub pos_eps: f32,
-    /// Strict finite settle velocity cutoff.
-    pub vel_eps: f32,
-}
+// The spring math itself lives in `opentaskbar_ui::motion`, shared with the
+// island cards and flyouts; the dock keeps its unit-specific tunings here.
+use opentaskbar_ui::motion::MotionPreset;
+pub use opentaskbar_ui::motion::{ScalarSpringParams, step_scalar_spring};
 
 /// Icon squish while a button is held down.
 pub const SPRING_PRESS_DOWN: ScalarSpringParams = ScalarSpringParams {
@@ -237,55 +213,29 @@ pub const SPRING_PRESS_RELEASE: ScalarSpringParams = ScalarSpringParams {
     vel_eps: 0.015,
 };
 
-/// Neighbour slide while items are reordered (DIPs).
-pub const SPRING_SLIDE: ScalarSpringParams = ScalarSpringParams {
-    omega: 26.0,
-    zeta: 1.0,
-    min_bound: -2000.0,
-    max_bound: 2000.0,
-    pos_eps: 0.04,
-    vel_eps: 0.2,
-};
+/// Neighbour slide while items are reordered, and the landing of a dropped
+/// item (DIPs). The shared `Fluid` tuning gives a swap a slight, organic
+/// settle; a retarget keeps the current velocity, so rapid swaps never jerk.
+pub const SPRING_SLIDE: ScalarSpringParams = MotionPreset::Fluid.spring(-2000.0, 2000.0, 0.04, 0.2);
 
-/// Auto-hide reveal progress.
-pub const SPRING_HIDE_REVEAL: ScalarSpringParams = ScalarSpringParams {
-    omega: 22.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.0008,
-    vel_eps: 0.005,
-};
+/// Auto-hide reveal progress: the shared `Fluid` tuning, so the reveal glides
+/// out with the same settle as a neighbour swap or a card open.
+pub const SPRING_HIDE_REVEAL: ScalarSpringParams =
+    MotionPreset::Fluid.spring(0.0, 1.0, 0.0008, 0.005);
 
-/// Auto-hide tuck progress, slower than the reveal.
-pub const SPRING_HIDE_TUCK: ScalarSpringParams = ScalarSpringParams {
-    omega: 16.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.0008,
-    vel_eps: 0.005,
-};
+/// Auto-hide tuck progress, slower than the reveal: the shared `Gentle`
+/// tuning, the same soft settle the sheen and drop fades use.
+pub const SPRING_HIDE_TUCK: ScalarSpringParams =
+    MotionPreset::Gentle.spring(0.0, 1.0, 0.0008, 0.005);
 
-/// Running indicator appearing or disappearing.
-pub const SPRING_INDICATOR_PRESENCE: ScalarSpringParams = ScalarSpringParams {
-    omega: 26.0,
-    zeta: 1.0,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.004,
-    vel_eps: 0.02,
-};
+/// Running indicator appearing or disappearing (shared `Snappy` tuning).
+pub const SPRING_INDICATOR_PRESENCE: ScalarSpringParams =
+    MotionPreset::Snappy.spring(0.0, 1.0, 0.004, 0.02);
 
-/// Running indicator morphing between idle and active.
-pub const SPRING_INDICATOR_ACTIVE: ScalarSpringParams = ScalarSpringParams {
-    omega: 28.0,
-    zeta: 0.85,
-    min_bound: 0.0,
-    max_bound: 1.0,
-    pos_eps: 0.004,
-    vel_eps: 0.02,
-};
+/// Running indicator morphing between the idle dot and the active pill
+/// (shared `Snappy` tuning; the width bound absorbs its slight overshoot).
+pub const SPRING_INDICATOR_ACTIVE: ScalarSpringParams =
+    MotionPreset::Snappy.spring(0.0, 1.0, 0.004, 0.02);
 
 /// Hover scale of the trailing (tray/bin) buttons.
 pub const SPRING_TRAILING_HOVER: ScalarSpringParams = ScalarSpringParams {
@@ -296,113 +246,6 @@ pub const SPRING_TRAILING_HOVER: ScalarSpringParams = ScalarSpringParams {
     pos_eps: 0.002,
     vel_eps: 0.015,
 };
-
-/// Advances `(value, vel)` toward `target` over `dt`, returning `true` while still moving.
-/// Snaps to rest and returns `false` once within `(pos_eps, vel_eps)` or when
-/// the state, target, or tuning is invalid. Non-finite frame times use 16 ms.
-///
-/// The step is the exact closed-form solution, so it is frame-rate independent.
-/// Ratios of `0.999` and above use the critically damped form; lower ones are
-/// under-damped and floored at `0.05`. A target outside the bounds is clamped to
-/// them so the spring can still settle, and velocity pushing into a bound is
-/// dropped on contact. A NaN `target` holds the current finite value, or uses zero
-/// if the current value is also non-finite. Invalid bounds use the full finite
-/// `f32` range for the snap.
-pub fn step_scalar_spring(
-    value: &mut f32,
-    vel: &mut f32,
-    target: f32,
-    dt: f32,
-    params: ScalarSpringParams,
-) -> bool {
-    let dt = if dt.is_finite() {
-        dt.clamp(0.001, 0.05)
-    } else {
-        0.016
-    };
-    let valid_bounds = params.min_bound.is_finite()
-        && params.max_bound.is_finite()
-        && params.min_bound <= params.max_bound;
-    let (min_bound, max_bound) = if valid_bounds {
-        (params.min_bound, params.max_bound)
-    } else {
-        (f32::MIN, f32::MAX)
-    };
-    let bounded = |v: f32| v.clamp(min_bound, max_bound);
-
-    let inputs_finite = [
-        *value,
-        *vel,
-        target,
-        params.omega,
-        params.zeta,
-        params.pos_eps,
-        params.vel_eps,
-    ]
-    .iter()
-    .all(|v| v.is_finite());
-    if !valid_bounds
-        || !inputs_finite
-        || params.omega <= 0.0
-        || params.pos_eps < 0.0
-        || params.vel_eps < 0.0
-    {
-        let rest = if !target.is_nan() {
-            target
-        } else if value.is_finite() {
-            *value
-        } else {
-            0.0
-        };
-        *value = bounded(rest);
-        *vel = 0.0;
-        return false;
-    }
-
-    let goal = bounded(target);
-    let omega = params.omega;
-    let offset = *value - goal;
-    let velocity = *vel;
-    let (next_offset, next_velocity) = if params.zeta < 0.999 {
-        let zeta = params.zeta.max(0.05);
-        let sigma = zeta * omega;
-        let omega_d = omega * (1.0 - zeta * zeta).sqrt();
-        let decay = (-sigma * dt).exp();
-        let (sin, cos) = (omega_d * dt).sin_cos();
-        let c = (velocity + sigma * offset) / omega_d;
-        (
-            decay * (offset * cos + c * sin),
-            decay * (velocity * cos - (omega_d * offset + sigma * c) * sin),
-        )
-    } else {
-        // x(t) = (x0 + (v0 + omega*x0) t) e^(-omega t).
-        let decay = (-omega * dt).exp();
-        let b = velocity + omega * offset;
-        (
-            (offset + b * dt) * decay,
-            (velocity - omega * b * dt) * decay,
-        )
-    };
-
-    let raw = goal + next_offset;
-    // Extreme but finite inputs can still overflow the intermediate terms.
-    if !raw.is_finite() || !next_velocity.is_finite() {
-        *value = goal;
-        *vel = 0.0;
-        return false;
-    }
-    let next = bounded(raw);
-    let into_bound = (raw > next && next_velocity > 0.0) || (raw < next && next_velocity < 0.0);
-    *value = next;
-    *vel = if into_bound { 0.0 } else { next_velocity };
-
-    if (*value - goal).abs() <= params.pos_eps && vel.abs() <= params.vel_eps {
-        *value = goal;
-        *vel = 0.0;
-        return false;
-    }
-    true
-}
 
 // ---------------------------------------------------------------------------
 // Time-based icon hops (heights in DIPs, positive = away from the screen edge).
@@ -437,41 +280,66 @@ pub fn restore_hop_dips(tau: f32) -> f32 {
 }
 
 /// Distributes slot expansions without ever exceeding the available budget.
+#[cfg(test)]
 pub fn compute_slot_extras(scales: &[f32], base_sizes: &[f32], available: f32) -> Vec<f32> {
     let count = scales.len().min(base_sizes.len());
-    let extras = (0..count)
+    let mut extras: Vec<f32> = (0..count)
         .map(|index| {
             (scales[index] - 1.0).max(0.0) * base_sizes[index].max(0.0) * SLOT_EXPANSION_FACTOR
         })
         .collect();
-    fit_slot_extras(extras, available)
-}
-
-/// Distributes expansion when every slot has the same base size, avoiding a
-/// temporary `base_sizes` allocation in dock geometry.
-pub fn compute_uniform_slot_extras(scales: &[f32], base_size: f32, available: f32) -> Vec<f32> {
-    let base_size = base_size.max(0.0);
-    let extras = scales
-        .iter()
-        .map(|scale| (scale - 1.0).max(0.0) * base_size * SLOT_EXPANSION_FACTOR)
-        .collect();
-    fit_slot_extras(extras, available)
-}
-
-fn fit_slot_extras(mut extras: Vec<f32>, available: f32) -> Vec<f32> {
-    let total = extras.iter().sum::<f32>();
-    if total <= 0.001 || !available.is_finite() || available <= 0.0 {
-        return vec![0.0; extras.len()];
-    }
-    if total > available {
-        let ratio = available / total;
-        for extra in &mut extras {
-            *extra *= ratio;
-        }
-    }
+    fit_slot_extras(&mut extras, available);
     extras
 }
 
+/// Empty means uniform cells. At rest there is no need to measure the
+/// expansion budget or materialize one width per icon.
+pub(crate) fn expanded_widths(
+    widths: &mut Vec<f32>,
+    scales: impl Iterator<Item = f32> + Clone,
+    base: f32,
+    available: impl FnOnce() -> f32,
+) {
+    widths.clear();
+    if !scales.clone().any(|s| s > 1.0) {
+        return;
+    }
+    let budget = available();
+    if budget <= 0.0 {
+        return;
+    }
+    widths.extend(scales.map(|s| (s - 1.0).max(0.0) * base.max(0.0) * SLOT_EXPANSION_FACTOR));
+    fit_slot_extras(widths, budget);
+    for width in widths {
+        *width += base;
+    }
+}
+
+#[cfg(test)]
+pub fn compute_uniform_slot_extras(scales: &[f32], base: f32, available: f32) -> Vec<f32> {
+    let mut extras: Vec<_> = scales
+        .iter()
+        .map(|s| (s - 1.0).max(0.0) * base.max(0.0) * SLOT_EXPANSION_FACTOR)
+        .collect();
+    fit_slot_extras(&mut extras, available);
+    extras
+}
+
+fn fit_slot_extras(extras: &mut [f32], available: f32) {
+    let total = extras.iter().sum::<f32>();
+    if total <= 0.001 || !available.is_finite() || available <= 0.0 {
+        extras.fill(0.0);
+        return;
+    }
+    if total > available {
+        let ratio = available / total;
+        for extra in extras {
+            *extra *= ratio;
+        }
+    }
+}
+
+#[cfg(test)]
 pub fn compute_safe_lift(scale: f32, max_scale: f32, icon_size: f32, headroom: f32) -> f32 {
     compute_safe_lift_with(MAX_LIFT_DIPS, scale, max_scale, icon_size, headroom)
 }
@@ -503,12 +371,13 @@ pub fn compute_preview_clearance(icon_size: f32, effective_max_scale: f32) -> f3
         return 0.0;
     }
     let peak_growth = icon_size * (effective_max_scale - 1.0) + MAX_LIFT_DIPS;
-    (peak_growth + 10.0 - PREVIEW_GAP_DIPS).max(0.0).ceil()
+    (peak_growth + PREVIEW_BASE_GAP_DIPS - PREVIEW_GAP_DIPS)
+        .max(0.0)
+        .ceil()
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ExpansionBudget {
-    pub available_dips: f32,
     pub fraction: f32,
     pub effective_max_scale: f32,
 }
@@ -532,7 +401,6 @@ pub fn capture_expansion_budget(
     let available = free_expansion(cross_extent_dips, used_dips, overflow_dips);
     let fraction = compute_expansion_fraction(cell_size, permitted, available);
     ExpansionBudget {
-        available_dips: available,
         fraction,
         effective_max_scale: compute_effective_max_scale(
             cell_size, icon_size, permitted, available,
@@ -540,50 +408,7 @@ pub fn capture_expansion_budget(
     }
 }
 
-/// The headroom strip and trailing shell group must never start a magnification arch.
-pub fn is_pointer_over_non_magnified_zone(
-    edge: DockEdge,
-    cross_position: f32,
-    strip_start: f32,
-    strip_end: f32,
-) -> bool {
-    let _ = edge;
-    cross_position < strip_start || cross_position > strip_end
-}
-
-pub fn is_native_shell_button(token: &str) -> bool {
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "start" | "search" | "taskview" | "tray" | "bin"
-    )
-}
-
-/// True when the pointer's main-axis coordinate is inside the non-magnified rest span.
-pub fn is_axis_in_non_magnified_rest_span(
-    edge: DockEdge,
-    axis_position: f32,
-    viewport_start: f32,
-    viewport_end: f32,
-    rest_start: f32,
-    rest_end: f32,
-) -> bool {
-    if axis_position < viewport_start || axis_position > viewport_end {
-        return true;
-    }
-    let _ = edge;
-    axis_position < rest_start || axis_position > rest_end
-}
-
-/// `ApplicationIconProvider.UseHoverIcon`: only swap to the hover variant when
-/// one exists and the icon is actually magnified.
-pub fn use_hover_icon(hovered: bool, magnified: bool, has_hover_variant: bool) -> bool {
-    hovered && magnified && has_hover_variant
-}
-
-/// Settings key of the user-adjustable end padding, in DIPs.
-pub const CONTENT_EDGE_PAD_SETTING: &str = "DockContentEdgePad";
-/// Largest end padding the setting accepts.
-pub const CONTENT_EDGE_PAD_MAX_DIPS: i64 = 24;
+pub use opentaskbar_ui::layout::{CONTENT_EDGE_PAD_MAX_DIPS, CONTENT_EDGE_PAD_SETTING};
 
 /// Configured end padding, clamped to `0..=CONTENT_EDGE_PAD_MAX_DIPS`;
 /// [`CONTENT_EDGE_PAD_DIPS`] when unset.
@@ -641,26 +466,6 @@ pub(crate) fn widget_strip_start(
     separation: Option<(f32, f32)>,
 ) -> f32 {
     apps_end + split_island_clearance(separation).unwrap_or(if has_apps { 8.0 } else { 0.0 })
-}
-
-/// Use the chip surface's pixel origin and allocation for drawing, hits and anchors.
-pub(crate) fn widget_chip_rects(
-    (start_x, pill_top, pill_h): (f32, f32, f32),
-    height: f32,
-    gap: f32,
-    inserted_start: Option<(usize, f32)>,
-    dpi: f32,
-    widths: impl Iterator<Item = f32>,
-) -> impl Iterator<Item = crate::dock::DipRect> {
-    widget_chip_rects_for_axis(
-        crate::dock::layout::DockAxis::Horizontal,
-        (start_x, pill_top, pill_h),
-        height,
-        gap,
-        inserted_start,
-        dpi,
-        widths,
-    )
 }
 
 pub(crate) fn widget_chip_rects_for_axis(
@@ -802,156 +607,6 @@ mod split_island_tests {
             };
             assert_eq!(content_edge_pad(&settings), CONTENT_EDGE_PAD_DIPS + 6.0);
             assert_eq!(layout_for(&settings) - original, ends * 6.0);
-        }
-    }
-
-    #[test]
-    fn liquid_glass_capsule_fits_full_widgets_in_its_trailing_viewport() {
-        use crate::dock::{
-            DockState, compute_scroll_metrics_with_edge_pad, pill_viewport, pill_width_for_content,
-            scroll_chevron_insets,
-        };
-        use opentaskbar_core::settings::{
-            ClockDateStyle, DockCornerStyle, DockShellStyle, SurfaceBackground,
-        };
-
-        // The SplitIslands capsule look formerly supplied by a shell preset.
-        let settings = DockSettings {
-            clock_24_hour: true,
-            clock_show_seconds: false,
-            date_style: ClockDateStyle::DayAndShortDate,
-            dock_shell_style: DockShellStyle::SplitIslands,
-            dock_corner_style: DockCornerStyle::Capsule,
-            island_gap_dips: 22,
-            dock_background: SurfaceBackground::Glass,
-            ..DockSettings::default()
-        };
-        assert!(split_island_capsule(&settings));
-
-        let pad = content_edge_pad(&settings);
-        let separation = island_separation(&settings, true, true);
-        let clearance = split_island_clearance(separation).unwrap();
-        let (shell_w, apps_w, tray_w) = (144.0, 262.0, 98.0);
-        let gap = widget_gap(&settings);
-        let widths = [
-            crate::widgets::clock_width_dips(&settings),
-            196.0,
-            102.0,
-            138.0,
-        ];
-        let widgets_w = widths.iter().map(|width| width + gap).sum::<f32>();
-        let right_w = clearance + widgets_w + tray_w;
-        let natural = pill_width_for_content(content_strip_width_with_edge_pad(
-            shell_w, apps_w, right_w, 0.0, pad,
-        ));
-        let pill_w = 1108.0;
-        let vp = pill_viewport(8.0, pill_w);
-        let metrics = |offset| {
-            compute_scroll_metrics_with_edge_pad(
-                vp,
-                apps_w,
-                right_w,
-                shell_w,
-                offset,
-                DockContentAlignment::Center,
-                pad,
-            )
-        };
-        let max = metrics(0.0).max_scroll;
-        assert!(max > 0.5);
-        assert_eq!(max, natural - pill_w);
-        let sm = metrics(split_capsule_scroll_target(None, max, 0.0));
-        assert!(!sm.can_scroll_right);
-        assert!(sm.can_scroll_left);
-        assert_eq!(split_capsule_scroll_target(Some(max), max + 8.0, 0.0), 0.0);
-        let apps_end = sm.apps_start_x + apps_w;
-        let (_, right_island) = split_island_spans(
-            (8.0, 8.0 + pill_w),
-            (sm.shell_start_x, apps_end, sm.right_anchor_x),
-            separation,
-        );
-        let (island_left, island_right) = right_island.unwrap();
-        let widget_start = widget_strip_start(apps_end, true, separation);
-        assert_eq!(widget_start - island_left, pad);
-        assert_eq!(island_right - sm.right_anchor_x, pad);
-        let (clip_left, clip_right) =
-            scroll_chevron_insets(sm.can_scroll_left, sm.can_scroll_right);
-
-        let dpi = 1.25;
-        let rects = widget_chip_rects(
-            (widget_start, 32.0, 48.0),
-            38.0,
-            gap,
-            None,
-            dpi,
-            widths.into_iter(),
-        );
-        let mut x = widget_start;
-        for ((left, top, right, bottom), width) in rects.zip(widths) {
-            // Hit/anchor edges map back to exactly the pixels allocated by the renderer.
-            let surface_left = (x * dpi).round();
-            let surface_width = (width * dpi).ceil();
-            assert_eq!((left * dpi).round(), surface_left);
-            assert_eq!((right * dpi).round(), surface_left + surface_width);
-            assert_eq!((top * dpi).round(), 46.0);
-            assert_eq!((bottom * dpi).round(), 94.0);
-            assert!(left > island_left && right <= sm.right_anchor_x - tray_w);
-            assert!(left > sm.vp_left + clip_left && right < sm.vp_right - clip_right);
-            let rect = Some((left, top, right, bottom));
-            let mid_y = (top + bottom) * 0.5;
-            assert!(DockState::hit_rect_in_viewport(
-                &sm,
-                crate::dock::layout::DockAxis::Horizontal,
-                rect,
-                left,
-                mid_y
-            ));
-            assert!(DockState::hit_rect_in_viewport(
-                &sm,
-                crate::dock::layout::DockAxis::Horizontal,
-                rect,
-                right - 1.0 / dpi,
-                mid_y
-            ));
-            assert!(!DockState::hit_rect_in_viewport(
-                &sm,
-                crate::dock::layout::DockAxis::Horizontal,
-                rect,
-                left - 1.0 / dpi,
-                mid_y
-            ));
-            x += width + gap;
-        }
-        assert_eq!(x, sm.right_anchor_x - tray_w);
-    }
-
-    #[test]
-    fn widget_height_matches_app_cell_across_profiles_and_dpi() {
-        for size in [DockSize::Compact, DockSize::Medium, DockSize::Large] {
-            for dock_scale in [0.75, 1.0, 1.5] {
-                let settings = DockSettings {
-                    size,
-                    dock_scale,
-                    ..DockSettings::default()
-                };
-                let profile = size_profile(&settings);
-                for dpi in [1.0, 1.25, 1.5, 2.0] {
-                    let rect = widget_chip_rects(
-                        (0.0, 0.0, profile.shelf),
-                        profile.cell,
-                        6.0,
-                        None,
-                        dpi,
-                        std::iter::once(80.0),
-                    )
-                    .next()
-                    .expect("widget rect");
-                    assert_eq!(
-                        ((rect.3 - rect.1) * dpi).round(),
-                        (profile.cell * dpi).ceil()
-                    );
-                }
-            }
         }
     }
 

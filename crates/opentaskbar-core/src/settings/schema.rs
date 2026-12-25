@@ -7,9 +7,10 @@ use std::hash::BuildHasher;
 use crate::settings::*;
 
 pub fn is_retired_widget(id: &str) -> bool {
+    let trimmed = id.trim();
     RETIRED_WIDGET_IDS
         .iter()
-        .any(|retired| id.eq_ignore_ascii_case(retired))
+        .any(|retired| trimmed.eq_ignore_ascii_case(retired) || eq_compact_ascii(trimmed, retired))
 }
 
 pub fn map_string_array(value: &mut Value, mut convert: impl FnMut(&str) -> Vec<String>) {
@@ -79,10 +80,16 @@ pub fn is_retired_list_widget(id: &str) -> bool {
 }
 
 pub fn is_retired_dock_item(id: &str) -> bool {
-    is_retired_ai_provider_widget(id)
-        || RETIRED_WIDGET_IDS
-            .iter()
-            .any(|retired| id.eq_ignore_ascii_case(&format!("widget:{retired}")))
+    if is_retired_ai_provider_widget(id) {
+        return true;
+    }
+    let trimmed = id.trim();
+    if let Some((prefix, rest)) = trimmed.split_once(':')
+        && prefix.eq_ignore_ascii_case("widget")
+    {
+        return is_retired_widget(rest);
+    }
+    false
 }
 
 pub fn strip_retired_json_arrays(obj: &mut Map<String, Value>) {
@@ -169,6 +176,22 @@ pub fn migrate_widget_lists(map: &mut Map<String, Value>) {
     strip_retired_json_arrays(map);
     if let Some(value) = map.get_mut("WidgetDensityOverrides") {
         filter_object_keys(value, |key| !is_retired_list_widget(key));
+    }
+    if let Some(value) = map.get_mut("DynamicIslandPlacements") {
+        filter_object_keys(value, |key| !is_retired_list_widget(key));
+    }
+    if let Some(value) = map.get_mut("DynamicIslandWidgetOrders")
+        && let Some(orders) = value.as_object_mut()
+    {
+        for list in orders.values_mut() {
+            map_string_array(list, |id| {
+                if is_retired_list_widget(id) {
+                    Vec::new()
+                } else {
+                    vec![id.to_owned()]
+                }
+            });
+        }
     }
     if let Some(profiles) = map.get_mut("Profiles").and_then(Value::as_array_mut) {
         for profile in profiles.iter_mut().filter_map(Value::as_object_mut) {
@@ -275,7 +298,8 @@ pub fn migrate_pinned_tray_icons(map: &mut Map<String, Value>) {
 pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "SettingsOpacity"];
 
 /// Keys whose typed fields are the single authority (`weather_unit`,
-/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`).
+/// `wireless_battery_listen_only`, `ignored_wireless_devices`, `ai_usage_ring`,
+/// `worldclock_cities`).
 /// Same retirement shape as [`SURFACE_OPACITY_KEYS`]: the canonical PascalCase
 /// spelling *is* the typed field in raw JSON and must survive normalization,
 /// while every other spelling (case/snake variants) is an `extra` copy that
@@ -284,11 +308,35 @@ pub const SURFACE_OPACITY_KEYS: [&str; 3] = ["MenuOpacity", "WidgetOpacity", "Se
 /// canonicalization drops any `extra` copy so it cannot round-trip.
 /// `AiUsageRingOverrides` is deliberately absent: it is an `extra`-only
 /// per-provider map and stays the authority for per-provider resolution.
-pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
+pub const TYPED_AUTHORITY_KEYS: [&str; 10] = [
     "WeatherUnit",
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
+    "CryptoPinnedSymbol",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
+];
+
+/// `extra` string-list keys behind the multi-instance chips (one dock chip
+/// per configured pair/symbol/city/repo/user). Unlike the typed-authority
+/// keys these have no typed field — the canonical PascalCase key itself is
+/// the authority — but older files may carry them under case/snake variant
+/// spellings (or as one comma-separated string), which the exact-key readers
+/// miss. Load adopts the first plausible variant value onto the canonical
+/// key and drops the copies, so a pre-multi-instance configuration keeps its
+/// chips instead of silently reverting to the primary instance only.
+pub const INSTANCE_LIST_KEYS: [&str; 7] = [
+    "CurrencyExtraPairs",
+    "CryptoWatchlist",
+    "StockMarketExtraSymbols",
+    "GitStatusExtraRepoPaths",
+    "GitHubActivityExtraUsernames",
+    "WeatherExtraCities",
+    "PrayerExtraLocations",
 ];
 
 /// Settings keys retired with their features: formerly typed fields that no runtime
@@ -297,7 +345,7 @@ pub const TYPED_AUTHORITY_KEYS: [&str; 4] = [
 /// canonicalization, so old files keep loading (unknown keys are tolerated by serde)
 /// without carrying the dead keys forward on the next save. `AiUsageProviders` is in
 /// the list too, but only after the AiUsage migration has read its bits.
-pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
+pub const RETIRED_SETTINGS_KEYS: [&str; 46] = [
     "ShowMedia",
     "ShowFocus",
     "ShowAudio",
@@ -328,11 +376,30 @@ pub const RETIRED_SETTINGS_KEYS: [&str; 31] = [
     "WirelessBatteryListenOnly",
     "IgnoredWirelessDevices",
     "AiUsageRing",
+    "WorldclockCities",
+    "DayProgressChipMode",
+    "WeekProgressChipMode",
+    "MonthProgressChipMode",
+    "YearProgressChipMode",
     // `full_width` bool/alias retired in favour of `DockWidthMode::Fill` (migrated on load).
     "FullWidth",
     "Layout",
     // Application icon packs were removed; native Windows/app icons are always used.
     "ThemeApplicationIcons",
+    // Retired-widget settings whose typed fields were removed with the widgets
+    // themselves (`uptime_urls`, `finance_monthly_goal_usd`, `shopify_store_domain`).
+    // Both spellings are listed because files written by this build use PascalCase
+    // while hand-edited or third-party files may use snake_case.
+    "UptimeUrls",
+    "uptime_urls",
+    "FinanceMonthlyGoalUsd",
+    "finance_monthly_goal_usd",
+    "ShopifyStoreDomain",
+    "shopify_store_domain",
+    "CalendarIcsPath",
+    "calendar_ics_path",
+    "CalendarShowAllDay",
+    "calendar_show_all_day",
 ];
 
 /// True when `candidate` is a non-canonical spelling of `canonical` (case
@@ -378,6 +445,60 @@ pub fn extra_variant_value(extra: &Map<String, Value>, key: &str) -> Option<Valu
     })
 }
 
+/// Converts a legacy string-list value (JSON array of strings, or one
+/// comma-separated string from older files) to its array form, or `None`
+/// when the value cannot represent a string list.
+fn string_list_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::Array(items) => Some(Value::Array(
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
+                .collect(),
+        )),
+        Value::String(text) => {
+            let items: Vec<Value> = text
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(|token| Value::String(token.to_owned()))
+                .collect();
+            (!items.is_empty()).then(|| Value::Array(items))
+        }
+        _ => None,
+    }
+}
+
+/// Adopts variant spellings of the [`INSTANCE_LIST_KEYS`] onto their canonical
+/// `extra` keys in place: a canonical array always wins, a canonical
+/// comma-string converts to an array, and an absent canonical key adopts the
+/// first plausible variant value. Variant copies are dropped either way.
+fn migrate_instance_lists(extra: &mut Map<String, Value>) {
+    for key in INSTANCE_LIST_KEYS {
+        let variants: Vec<String> = extra
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if variants.is_empty() && !matches!(extra.get(key), Some(Value::String(_))) {
+            continue;
+        }
+        if !matches!(extra.get(key), Some(Value::Array(_)))
+            && let Some(list) = extra.get(key).and_then(string_list_value).or_else(|| {
+                variants
+                    .iter()
+                    .find_map(|variant| extra.get(variant))
+                    .and_then(string_list_value)
+            })
+        {
+            extra.insert(key.to_owned(), list);
+        }
+        for variant in variants {
+            extra.remove(&variant);
+        }
+    }
+}
+
 /// Canonicalizes a legacy `extra`-variant value of a typed-authority key to the
 /// typed field's JSON form, or `None` when the value cannot represent the
 /// field (the canonical typed key then wins, or the field default applies).
@@ -399,15 +520,7 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             )
         }),
         "WirelessBatteryListenOnly" => value.as_bool().map(Value::Bool),
-        "IgnoredWirelessDevices" => match value {
-            Value::Array(items) => Some(Value::Array(
-                items
-                    .iter()
-                    .filter_map(|item| item.as_str().map(|s| Value::String(s.to_owned())))
-                    .collect(),
-            )),
-            _ => None,
-        },
+        "IgnoredWirelessDevices" | "WorldclockCities" => string_list_value(value),
         "AiUsageRing" => value.as_str().and_then(|ring| {
             let canonical = match ring.trim().to_ascii_lowercase().as_str() {
                 "highest" => "Highest",
@@ -417,6 +530,17 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
             };
             Some(Value::String(canonical.to_owned()))
         }),
+        "CryptoPinnedSymbol" => value
+            .as_str()
+            .and_then(normalized_crypto_symbol)
+            .map(Value::String),
+        "DayProgressChipMode"
+        | "WeekProgressChipMode"
+        | "MonthProgressChipMode"
+        | "YearProgressChipMode" => value
+            .as_str()
+            .and_then(PeriodProgressChipMode::parse)
+            .map(|mode| Value::String(mode.as_str().to_owned())),
         _ => None,
     }
 }
@@ -424,8 +548,15 @@ fn typed_authority_value(key: &str, value: &Value) -> Option<Value> {
 /// Applies `DockSettingsStore` legacy rewrites to raw JSON before deserialization.
 /// Unknown future keys are left untouched.
 pub fn normalize_legacy_json(raw: &str) -> String {
+    normalize_legacy_value(raw).map_or_else(|| raw.to_owned(), |value| value.to_string())
+}
+
+/// The `Value` form of [`normalize_legacy_json`]: `None` when the input is not a
+/// JSON object, in which case callers keep the original text so the
+/// deserializer reports the real error.
+fn normalize_legacy_value(raw: &str) -> Option<Value> {
     let Ok(Value::Object(mut root)) = serde_json::from_str::<Value>(raw) else {
-        return raw.to_owned();
+        return None;
     };
 
     // Files saved by this port carry both the Rust key and the reference alias for the same value.
@@ -528,6 +659,36 @@ pub fn normalize_legacy_json(raw: &str) -> String {
         }
     }
 
+    // Multi-instance finance lists could arrive under non-canonical spellings
+    // (or as one comma-separated string); adopt a plausible value onto the
+    // canonical key readers actually look up, then drop the copies.
+    migrate_instance_lists(&mut root);
+
+    // The Google client id is an `extra` key like `EmailClientId`; a legacy
+    // file may carry it under a case/snake variant spelling that the exact-key
+    // reader misses. Adopt the first plausible variant onto the canonical key
+    // and drop the copies (mirrors the typed-authority adoption above).
+    {
+        let key = "GoogleClientId";
+        let variants: Vec<String> = root
+            .keys()
+            .filter(|candidate| *candidate != key && is_surface_opacity_variant(candidate, key))
+            .cloned()
+            .collect();
+        if !root.contains_key(key)
+            && let Some(value) = variants
+                .iter()
+                .filter_map(|variant| root.get(variant))
+                .filter_map(Value::as_str)
+                .find_map(normalized_google_client_id)
+        {
+            root.insert(key.to_owned(), Value::String(value));
+        }
+        for variant in variants {
+            root.remove(&variant);
+        }
+    }
+
     // DockIconPaddingX/Y briefly replaced the single horizontal-only padding.
     if let Some(padding) = root
         .get("DockIconPaddingX")
@@ -551,7 +712,7 @@ pub fn normalize_legacy_json(raw: &str) -> String {
 
     migrate_pinned_tray_icons(&mut root);
 
-    serde_json::Value::Object(root).to_string()
+    Some(serde_json::Value::Object(root))
 }
 
 pub fn replace_ai_usage_in(list: &mut Vec<String>, replacement: &[String]) {
@@ -692,6 +853,7 @@ impl DockSettings {
         canonicalize_density_map(&mut self.widget_density_overrides);
         canonicalize_placements(&mut self.dynamic_island_placements);
         canonicalize_island_orders(&mut self.dynamic_island_widget_orders);
+        self.personalization.normalize();
         for profile in &mut self.profiles {
             repair_widget_lists(&mut profile.enabled_widgets, &mut profile.installed_widgets);
             normalize_widget_ids(&mut profile.widget_order);
@@ -717,6 +879,7 @@ impl DockSettings {
 
     /// Re-applies the legacy migrations to already-deserialized settings (no raw JSON needed).
     pub fn migrate_legacy(&mut self) {
+        self.normalize_period_progress_fields();
         // The onboarding flow has been removed, so discard its persisted progress when an
         // older settings file is loaded instead of carrying it forward as an unknown key.
         self.extra.remove("OpenTaskbarGettingStarted");
@@ -752,6 +915,27 @@ impl DockSettings {
         );
         self.widget_density_overrides
             .retain(|id, _| !is_retired_list_widget(id));
+        self.dynamic_island_placements
+            .retain(|id, _| !is_retired_list_widget(id));
+        for order in self.dynamic_island_widget_orders.values_mut() {
+            order.retain(|id| !is_retired_list_widget(id));
+        }
+        if let Some(value) = self.extra.get_mut("DynamicIslandPlacements") {
+            filter_object_keys(value, |key| !is_retired_list_widget(key));
+        }
+        if let Some(value) = self.extra.get_mut("DynamicIslandWidgetOrders")
+            && let Some(orders) = value.as_object_mut()
+        {
+            for list in orders.values_mut() {
+                map_string_array(list, |id| {
+                    if is_retired_list_widget(id) {
+                        Vec::new()
+                    } else {
+                        vec![id.to_owned()]
+                    }
+                });
+            }
+        }
         for profile in &mut self.profiles {
             strip_retired_lists(
                 &mut profile.enabled_widgets,
@@ -759,6 +943,9 @@ impl DockSettings {
                 &mut profile.widget_order,
                 &mut profile.dock_item_order,
             );
+            // A snapshot's finance lists ride in `extra` and extend the live
+            // settings on profile apply, so migrate their spellings here too.
+            migrate_instance_lists(&mut profile.extra);
         }
         if legacy[0].0 {
             self.show_search_button = legacy[0].1;
@@ -888,6 +1075,46 @@ impl DockSettings {
                 _ => {}
             }
         }
+        // World Clock cities picked under a variant spelling landed in `extra`
+        // instead of the typed field; adopt them (over the empty default only)
+        // so the per-city chips expand without re-picking the watchlist.
+        // Canonicalization below drops the `extra` copies.
+        if self.worldclock_cities.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "WorldclockCities")
+            && let Some(Value::Array(cities)) = typed_authority_value("WorldclockCities", &value)
+            && !cities.is_empty()
+        {
+            self.worldclock_cities = cities
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        if self.crypto_pinned_symbol.is_empty()
+            && let Some(value) = extra_variant_value(&self.extra, "CryptoPinnedSymbol")
+            && let Some(Value::String(symbol)) = typed_authority_value("CryptoPinnedSymbol", &value)
+        {
+            self.crypto_pinned_symbol = symbol;
+        }
+        // Multi-instance finance lists under variant spellings (or as one
+        // comma-separated string) adopt onto their canonical `extra` keys.
+        migrate_instance_lists(&mut self.extra);
+        // Weather/Prayer extras: rewrite through the setters so entries equal
+        // to the primary, duplicates and over-cap entries are pruned on load.
+        let weather_extras = self.weather_extra_cities();
+        self.set_weather_extra_cities(&weather_extras);
+        let prayer_extras = self.prayer_extra_locations();
+        self.set_prayer_extra_locations(&prayer_extras);
+
+        // A `GoogleClientId` stored under a variant spelling landed in `extra`
+        // beside (or instead of) the canonical key; adopt the first plausible
+        // value onto the canonical key so the exact-key reader finds it.
+        if self.extra_str("GoogleClientId").is_none()
+            && let Some(value) = extra_variant_value(&self.extra, "GoogleClientId")
+            && let Some(client_id) = value.as_str().and_then(normalized_google_client_id)
+        {
+            self.set_extra_string("GoogleClientId", client_id);
+        }
 
         // Retired `full_width` (bool `FullWidth` or reference `Layout` spelling) was
         // deserialized into `extra` once the typed field was removed; a legacy `true`
@@ -923,6 +1150,7 @@ impl DockSettings {
         // App groups: trim/drop blank or duplicate members, drop memberless
         // groups and fill in a missing id (existing ids are layout tokens).
         self.normalize_app_groups();
+        normalize_app_icon_styles(&mut self.app_icon_styles);
     }
 }
 
@@ -944,6 +1172,12 @@ pub const BACKUP_MANIFEST_VERSION: u64 = 1;
 /// How many rejected-file backups are retained. Repeated loads of the same unreadable
 /// file (the shell re-reads settings on flyouts) must not grow this without bound.
 const MAX_INVALID_BACKUPS: usize = 5;
+
+/// Upper bound on a settings (or local widget data) file read through
+/// [`read_to_string_with_retry`]. Real documents stay far below this; the
+/// cap stops a pathological file from being triple-copied in memory on
+/// every load.
+pub const MAX_SETTINGS_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Last rejected-file backup this process made, keyed by path and file identity
 /// (length + modification time + content hash). Length and modification time alone
@@ -1014,10 +1248,38 @@ fn prune_invalid_backups(path: &Path) {
 /// the file's length, modification time and content hash short-circuits repeat loads,
 /// and a content hash dedups a rewrite with identical bytes. At most [`MAX_INVALID_BACKUPS`] backups
 /// are kept, so a permanently corrupt file cannot accumulate copies on every load.
+/// Process-wide settings write lock.
+///
+/// Safe Mode runs with in-memory overrides (taskbar replacement off, widgets
+/// off, built-in theme) that must never be written back to the user's file.
+/// Every settings writer checks this flag, including backups of rejected
+/// files, so a stray save from any dock code path fails with
+/// `PermissionDenied` instead of silently persisting the overrides.
+static SETTINGS_WRITES_BLOCKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Blocks (`true`) or allows (`false`) settings writes for this process.
+pub fn set_settings_writes_blocked(blocked: bool) {
+    SETTINGS_WRITES_BLOCKED.store(blocked, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether settings writes are currently blocked in this process.
+#[must_use]
+pub fn settings_writes_blocked() -> bool {
+    SETTINGS_WRITES_BLOCKED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 pub fn backup_invalid_settings(path: &Path) {
+    if settings_writes_blocked() {
+        return;
+    }
     let metadata = fs::metadata(path).ok();
     let len = metadata.as_ref().map_or(0, fs::Metadata::len);
     let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    if len > MAX_SETTINGS_FILE_BYTES {
+        // Never copy a pathological file just to back it up.
+        return;
+    }
 
     let Ok(bytes) = fs::read(path) else {
         return;
@@ -1098,23 +1360,47 @@ pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
     {
         const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
         for delay_ms in BACKOFF_MS {
-            match fs::read_to_string(path) {
+            match read_capped_to_string(path) {
                 Ok(raw) => return Ok(raw),
-                Err(err)
-                    if err.kind() == io::ErrorKind::PermissionDenied
-                        || matches!(err.raw_os_error(), Some(5 | 32 | 33)) =>
-                {
+                Err(err) if settings_read_is_transient(&err) => {
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 }
                 Err(err) => return Err(err),
             }
         }
-        fs::read_to_string(path)
     }
-    #[cfg(not(windows))]
-    {
-        fs::read_to_string(path)
+    read_capped_to_string(path)
+}
+
+/// Sharing-violation errors a scanner, indexer or concurrent writer can cause
+/// for a moment; a retry is worthwhile. Anything else is reported immediately.
+#[cfg(windows)]
+fn settings_read_is_transient(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Reads a settings-sized file without a separate size check: at most
+/// `MAX_SETTINGS_FILE_BYTES + 1` bytes are pulled in, so a pathological file is
+/// rejected without being fully materialized (the previous pre-stat cost one
+/// extra syscall per read and could still race a growing file).
+fn read_capped_to_string(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+
+    let file = fs::File::open(path)?;
+    let mut raw = Vec::new();
+    file.take(MAX_SETTINGS_FILE_BYTES + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "settings file {} exceeds the {MAX_SETTINGS_FILE_BYTES}-byte read cap",
+                path.display()
+            ),
+        ));
     }
+    String::from_utf8(raw)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.utf8_error()))
 }
 
 /// Loads and validates settings from `path`, retrying transient Windows sharing violations.
@@ -1122,9 +1408,38 @@ pub fn read_to_string_with_retry(path: &Path) -> io::Result<String> {
 /// silently falling back to defaults.
 pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     let raw = read_to_string_with_retry(path)?;
+    parse_settings_json(raw.as_bytes())
+}
+
+/// Runs the full settings loading pipeline (legacy migration, normalization,
+/// clamping and validation) on raw `settings.json` bytes.
+///
+/// This is the single authority for interpreting a settings document: file
+/// loads and backup imports must both go through it so a restored archive
+/// cannot bypass migrations or bounds checks.
+pub fn parse_settings_json(raw: &[u8]) -> io::Result<DockSettings> {
+    if raw.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("settings document exceeds the {MAX_SETTINGS_FILE_BYTES}-byte read cap"),
+        ));
+    }
+    let raw = std::str::from_utf8(raw).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unreadable settings ({error})"),
+        )
+    })?;
     let clean = raw.trim_start_matches('\u{feff}');
-    let normalized = normalize_legacy_json(clean);
-    let mut settings = serde_json::from_str::<DockSettings>(&normalized).map_err(|error| {
+    // Deserialize straight from the normalized tree: the previous round trip
+    // through a String re-serialized the whole document and parsed it again.
+    let mut settings = match normalize_legacy_value(clean) {
+        Some(value) => serde_json::from_value::<DockSettings>(value),
+        // Not a JSON object: parse the original text so the error names the
+        // real syntax problem at its original position.
+        None => serde_json::from_str::<DockSettings>(clean),
+    }
+    .map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unreadable settings ({error})"),
@@ -1134,7 +1449,12 @@ pub fn try_load_from(path: &Path) -> io::Result<DockSettings> {
     settings.normalize_prayer_fields();
     settings.normalize_analytics_fields();
     settings.normalize_markets_fields();
-    settings.normalize_uptime_urls();
+    settings.normalize_crypto_fields();
+    settings.normalize_period_progress_fields();
+    // Icon animation numbers are clamped at the single loading boundary: even
+    // a consumer that forgets `.sanitized()` cannot reopen the magnification
+    // panic window (#653 MAG-002).
+    settings.icon_animations = settings.icon_animations.sanitized();
     settings.dock_opacity = settings.dock_opacity.clamp(0.0, 1.0);
     settings.menu_opacity = settings.menu_opacity.clamp(0.0, 1.0);
     settings.widget_opacity = settings.widget_opacity.clamp(0.0, 1.0);
@@ -1407,7 +1727,7 @@ pub fn replace_file_with_retry(tmp: &Path, target: &Path) -> io::Result<()> {
 
 // Keep the lock file separate from the settings file, whose inode is replaced
 // on every save. All cooperating processes must lock the same persistent file.
-pub(crate) fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
+pub fn lock_settings_write(path: &Path) -> io::Result<fs::File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1442,11 +1762,26 @@ pub fn update_settings(
     edit: impl FnOnce(io::Result<DockSettings>) -> io::Result<Option<DockSettings>>,
 ) -> io::Result<Option<DockSettings>> {
     let _lock = lock_settings_write(path)?;
-    let next = edit(try_load_from(path))?;
-    if let Some(settings) = &next {
-        write_settings_to_locked(path, settings)?;
+    let latest = try_load_from(path);
+    // No-op edits (a removal that matched nothing, an action that already was
+    // in that state) return the snapshot they just read. Remember it so such a
+    // save does not rewrite, fsync and replace the whole file for nothing. Any
+    // difference - including non-canonical spellings the writer would repair -
+    // still takes the full write path.
+    let unchanged = latest.as_ref().ok().cloned();
+    let Some(mut next) = edit(latest)? else {
+        return Ok(None);
+    };
+    if unchanged.as_ref() == Some(&next) {
+        return Ok(Some(next));
     }
-    Ok(next)
+    // Canonicalize the owned snapshot in place instead of cloning it again in
+    // the writer; the caller gets back exactly what was persisted.
+    next.canonicalize_widget_keys();
+    next.normalize_app_groups();
+    normalize_app_icon_styles(&mut next.app_icon_styles);
+    write_canonical_settings_to_locked(path, &next)?;
+    Ok(Some(next))
 }
 
 fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<()> {
@@ -1456,6 +1791,17 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     let mut canonical = settings.clone();
     canonical.canonicalize_widget_keys();
     canonical.normalize_app_groups();
+    normalize_app_icon_styles(&mut canonical.app_icon_styles);
+    write_canonical_settings_to_locked(path, &canonical)
+}
+
+fn write_canonical_settings_to_locked(path: &Path, canonical: &DockSettings) -> io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     let errors = canonical.validate();
     if !errors.is_empty() {
         return Err(io::Error::new(
@@ -1466,13 +1812,19 @@ fn write_settings_to_locked(path: &Path, settings: &DockSettings) -> io::Result<
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut value = serde_json::to_value(&canonical)
+    let mut value = serde_json::to_value(canonical)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     if let Value::Object(root) = &mut value {
-        write_settings_aliases(root, &canonical);
+        write_settings_aliases(root, canonical);
     }
     let json = serde_json::to_string_pretty(&value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if json.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("settings document exceeds the {MAX_SETTINGS_FILE_BYTES}-byte write cap"),
+        ));
+    }
 
     let tmp = unique_settings_tmp(path);
     let result = (|| -> io::Result<()> {
@@ -1506,6 +1858,12 @@ pub fn save_to(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
 /// Use [`overwrite_rejected_settings`] for the explicit user decision to replace a
 /// rejected file; that path keeps a backup first.
 pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Check and write under the same lock: an unlocked check-then-write let a
     // concurrent writer swap in an unreadable file between the guard and the
     // write, which the guard then clobbered with the in-memory snapshot.
@@ -1526,6 +1884,12 @@ pub fn save_preserving_unreadable(path: &Path, settings: &DockSettings) -> std::
 /// Replaces a rejected settings file after copying it to a timestamped `*.replaced-*`
 /// backup, for the explicit "discard the broken file and start clean" decision.
 pub fn overwrite_rejected_settings(path: &Path, settings: &DockSettings) -> std::io::Result<()> {
+    if settings_writes_blocked() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "settings writes are blocked for this session",
+        ));
+    }
     // Backup and replace under the write lock so the copied bytes are exactly
     // the file being superseded, never a concurrent writer's later state.
     let _lock = lock_settings_write(path)?;
@@ -1620,10 +1984,11 @@ pub fn merge_edited_settings(
     }
 
     /// Stable per-element identity for object arrays: non-empty `Id` when
-    /// present (`AppGroups`), otherwise non-empty `Name` (`Profiles`).
+    /// present (`AppGroups`), otherwise non-empty `Name` (`Profiles`),
+    /// otherwise non-empty `App` (`AppIconStyles`).
     fn object_identity(value: &Value) -> Option<String> {
         let object = value.as_object()?;
-        for key in ["Id", "Name"] {
+        for key in ["Id", "Name", "App"] {
             if let Some(text) = object.get(key).and_then(Value::as_str)
                 && !text.is_empty()
             {

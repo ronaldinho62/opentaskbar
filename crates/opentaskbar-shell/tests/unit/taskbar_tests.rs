@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn failed_appbar_removal_keeps_the_owner_for_a_later_attempt() {
+    let registration = AtomicUsize::new(42);
+    assert!(!remove_registration(&registration, |hwnd| {
+        assert_eq!(hwnd, 42);
+        false
+    }));
+    assert_eq!(registration.load(Ordering::SeqCst), 42);
+    assert!(remove_registration(&registration, |hwnd| hwnd == 42));
+    assert_eq!(registration.load(Ordering::SeqCst), 0);
+    assert!(remove_registration(&registration, |_| unreachable!()));
+}
+
+#[test]
+fn failed_removal_does_not_overwrite_a_newer_owner() {
+    let registration = AtomicUsize::new(42);
+    assert!(!remove_registration(&registration, |_| {
+        registration.store(73, Ordering::SeqCst);
+        false
+    }));
+    assert_eq!(registration.load(Ordering::SeqCst), 73);
+}
+
+#[test]
 fn native_taskbar_height_is_normalized_to_logical_dips() {
     assert_eq!(taskbar_height_dips(72, 144), Some(48.0));
     assert_eq!(taskbar_height_dips(48, 96), Some(48.0));
@@ -204,6 +227,55 @@ fn end_replacement_order_tears_down_session_before_restore() {
 }
 
 #[test]
+fn restore_keeps_the_journal_until_the_reveal_free_settle_check() {
+    let src = include_str!("../../src/taskbar.rs");
+    let start = src
+        .find("pub(crate) fn restore_from_journal_owned(")
+        .expect("restore entry point");
+    let end = src[start..]
+        .find("fn broadcast_taskbar_created(")
+        .map_or(src.len(), |offset| start + offset);
+    let body = &src[start..end];
+    let settle = body.find("let settle_started").expect("settle gate");
+    let unstable = body
+        .find("\"Restore/Unstable\"")
+        .expect("unstable diagnostic");
+    let clear = body.find("journal::clear()").expect("journal clear");
+    let authorize = body
+        .find("LAST_RESTORE_VERIFIED.store(true")
+        .expect("clean/final exit authorization");
+    assert!(settle < unstable);
+    assert!(
+        unstable < clear,
+        "ambiguity must return before the journal is cleared"
+    );
+    assert!(
+        unstable < authorize,
+        "ambiguity must not authorize the watchdog clean/final exit"
+    );
+    assert!(
+        body[unstable..clear].contains("return;"),
+        "the ambiguity branch must return before the journal is cleared"
+    );
+
+    // The settle gate re-observes without revealing and re-checks presented state.
+    let settle_end = body.find("if !settled").expect("settle failure branch");
+    let gate = &body[settle..settle_end];
+    assert!(gate.contains("primary_content(&lease, 0)"));
+    assert!(!gate.contains("primary_content(&lease, content)"));
+    assert!(gate.contains("tray_is_presented(&lease)"));
+    assert!(gate.contains("content_is_restored(content, Some(bits))"));
+    assert!(
+        !gate.contains("ShowWindow") && !gate.contains("SetWindowPos"),
+        "the settle gate must only observe, never reveal"
+    );
+    // The commit policy itself is table-tested in session_tests; the restore
+    // path must consume it instead of open-coding journal/exit decisions.
+    assert!(body.contains("restore_commit("));
+    assert!(body.contains("verified && settled"));
+}
+
+#[test]
 fn intermediate_teardown_keeps_shell_hooks_for_next_begin() {
     // Regression: an intermediate end (height-0 transition or a failed
     // begin/apply rollback) uninstalled the WinEvent watcher and
@@ -314,8 +386,8 @@ fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
         .find("ClearRegistration/REMOVE")
         .expect("clear path must ABM_REMOVE");
     let restore = clear_body[remove..]
-        .find("REGISTERED_APPBAR.store(hwnd")
-        .expect("failed ABM_REMOVE must restore local tracking");
+        .find("REGISTERED_APPBAR.compare_exchange(0, hwnd")
+        .expect("failed ABM_REMOVE must restore tracking without overwriting a newer registration");
     assert!(restore > 0);
 }
 
@@ -323,7 +395,10 @@ fn failed_appbar_remove_keeps_tracking_so_recommit_skips_abm_new() {
 fn a_session_baseline_beats_the_dock_own_auto_hide() {
     // The dock's ABS_AUTOHIDE (1) seen on a visible tray must not replace the
     // normal taskbar (0) this session recorded when it started.
-    assert_eq!(restore_target(Some(0), 1), 0);
-    assert_eq!(restore_target(Some(3), 0), 3);
-    assert_eq!(restore_target(None, 1), 1);
+    assert_eq!(restore_target(Some(0), Some(1), Some(1), true), Some(0));
+    assert_eq!(restore_target(Some(3), Some(0), None, false), Some(3));
+    assert_eq!(restore_target(None, Some(1), None, true), Some(1));
+    assert_eq!(restore_target(None, Some(1), Some(0), true), Some(0));
+    assert_eq!(restore_target(None, Some(1), Some(0), false), Some(1));
+    assert_eq!(restore_target(None, None, None, true), None);
 }

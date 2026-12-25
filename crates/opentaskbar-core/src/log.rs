@@ -12,7 +12,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,8 +26,25 @@ const PRE_SHARED_LOG_FILE_NAME: &str = "opentaskbar.log";
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static ROTATE_LOCK: Mutex<()> = Mutex::new(());
+/// One append handle per process: log lines arrive in bursts, and the previous
+/// open/write/close per line paid a `CreateFile` + `CloseHandle` for each.
+static APPEND_HANDLE: Mutex<AppendHandle> = Mutex::new(AppendHandle { file: None });
 static WRITE_COUNT: AtomicU64 = AtomicU64::new(0);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Cached opt-in state of the startup trace: `u8::MAX` = not read yet.
+static STARTUP_TRACE: AtomicU8 = AtomicU8::new(u8::MAX);
+
+/// The startup trace is opt-in: unset `OPENTASKBAR_STARTUP_TRACE` keeps it off,
+/// so the default path does no formatting or allocation.
+fn startup_trace_enabled() -> bool {
+    let cached = STARTUP_TRACE.load(Ordering::Relaxed);
+    if cached != u8::MAX {
+        return cached == 1;
+    }
+    let enabled = std::env::var_os("OPENTASKBAR_STARTUP_TRACE").is_some();
+    STARTUP_TRACE.store(u8::from(enabled), Ordering::Relaxed);
+    enabled
+}
 
 /// If the default shared log does not exist yet but the former Rust-only log does,
 /// move it over once so users only ever see a single diagnostics file.
@@ -165,6 +182,53 @@ fn rotated_log_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Stable identity of an open file: device/volume plus file index/inode. The
+/// path's identity changes when another process rotates the log, while the
+/// already-open handle keeps pointing at the renamed file.
+type FileId = (u64, u64);
+
+#[cfg(windows)]
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::windows::fs::MetadataExt;
+    // Creation time stays with the file across writes and renames, and a log
+    // recreated after rotation gets a new one. The file index would be more
+    // precise but is not stable std API on this toolchain.
+    (metadata.creation_time(), 0)
+}
+
+#[cfg(not(windows))]
+fn file_id(metadata: &fs::Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+/// The shared log's append handle, kept across lines and reopened whenever the
+/// path no longer names the file the handle was opened on (rotation by this or
+/// another process, truncation, deletion).
+#[derive(Default)]
+struct AppendHandle {
+    file: Option<(fs::File, FileId)>,
+}
+
+impl AppendHandle {
+    fn append(&mut self, path: &Path, line: &[u8]) -> std::io::Result<()> {
+        let path_id = fs::metadata(path).ok().map(|metadata| file_id(&metadata));
+        let reusable =
+            matches!((&self.file, path_id), (Some((_, id)), Some(path_id)) if *id == path_id);
+        if !reusable {
+            let file = OpenOptions::new().create(true).append(true).open(path)?;
+            let id = file
+                .metadata()
+                .map_or((0, 0), |metadata| file_id(&metadata));
+            self.file = Some((file, id));
+        }
+        let Some((file, _)) = self.file.as_mut() else {
+            return Ok(());
+        };
+        file.write_all(line)
+    }
+}
+
 fn write_line(level: &str, message: &str) {
     let Some(path) = LOG_PATH.get() else {
         return;
@@ -183,8 +247,8 @@ fn write_line(level: &str, message: &str) {
             .unwrap_or_default(),
     );
     let line = format!("[{ts}] [{level}] {message}\n");
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(line.as_bytes());
+    if let Ok(mut append) = APPEND_HANDLE.lock() {
+        let _ = append.append(path, line.as_bytes());
     }
 }
 
@@ -201,9 +265,16 @@ pub fn error(message: impl AsRef<str>) {
 }
 
 pub fn debug(message: impl AsRef<str>) {
-    if std::env::var_os("OT_VERBOSE_LOG").is_some_and(|v| v == "1") {
+    if debug_enabled() {
         write_line("DEBUG", message.as_ref());
     }
+}
+
+/// Whether verbose logging is enabled. Cached: the flag is read on hot paths
+/// and does not change while the process runs.
+pub fn debug_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("OT_VERBOSE_LOG").is_some_and(|v| v == "1"))
 }
 
 // ---- Structured shell telemetry -------------------------------------------------
@@ -264,6 +335,30 @@ pub fn elapsed_ms(start: Instant) -> u128 {
     start.elapsed().as_millis()
 }
 
+static STARTUP_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// Monotonic milliseconds since this process's first startup mark. The origin
+/// is a process-local `Instant`, so the value never jumps with the wall clock.
+pub fn startup_elapsed_ms() -> u128 {
+    STARTUP_ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
+/// Emits one structured startup-lifecycle event with a monotonic timestamp.
+/// Call only at real transitions: one line per event, never in a loop.
+pub fn startup_mark(stage: &str, fields: &[(&str, String)]) {
+    if !startup_trace_enabled() {
+        return;
+    }
+    let mut all: Vec<(&str, String)> = Vec::with_capacity(fields.len() + 2);
+    all.push(("stage", stage.to_owned()));
+    all.push(("ms", startup_elapsed_ms().to_string()));
+    all.extend(fields.iter().map(|(key, value)| (*key, value.clone())));
+    event("Startup", &all);
+}
+
 /// Builds `EVENT name key=value` fields with the same shape as `ShellTelemetry`.
 #[macro_export]
 macro_rules! shell_event {
@@ -285,7 +380,7 @@ macro_rules! shell_result {
 // ---- Failure reporting ----------------------------------------------------------
 
 /// Resolves a localization key the way `AppLog.ResolveMessage` does. The
-/// locale catalog is owned by WS-H; core deliberately falls back to the key
+/// locale catalog is owned by ; core deliberately falls back to the key
 /// itself (and substitutes `{0}`-style arguments) so logging never depends on
 /// a UI crate or throws on a missing key.
 pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {
@@ -295,14 +390,6 @@ pub fn resolve_message(message_key: &str, arguments: &[&str]) -> String {
     // Same single-pass substitution as `i18n::t_fmt`: sequential `str::replace` calls also
     // rewrote `{n}` sequences that arrived inside previously inserted argument text.
     crate::i18n::substitute_placeholders(message_key, arguments)
-}
-
-/// Writes one structured failure record (localization key + resolved text).
-pub fn report_error(message_key: &str, arguments: &[&str]) {
-    error(format!(
-        "Failure key={message_key} | message={}",
-        resolve_message(message_key, arguments)
-    ));
 }
 
 #[cfg(test)]

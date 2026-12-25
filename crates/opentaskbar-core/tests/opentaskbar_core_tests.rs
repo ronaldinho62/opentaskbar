@@ -1,6 +1,6 @@
 //! `SettingsAndAutoHideChecks` / `DockSettingsStore` parity (pure portion).
 //!
-//! The cross-WS settings implementation lives in WS-A's `settings.rs` and is not
+//! The cross-module settings implementation lives in the settings module and is not
 //! part of this worktree's baseline. These tests therefore assert the *contract*
 //! (C1) directly: every `DockSettings` JSON key must survive a serde round-trip
 //! and the mandatory `DockProfile` fields must not be dropped. No private or
@@ -286,7 +286,7 @@ fn representative_value(key: &str) -> Value {
         return json!({"a": "b"});
     }
     // Strings and enums. Enum spellings chosen from the reference declarations so the
-    // value deserializes even after WS-A promotes these keys to typed fields.
+    // value deserializes even after the settings layer promotes these keys to typed fields.
     match key {
         "Position" | "ContentAlignment" => json!("Left"),
         "Theme" => json!("System"),
@@ -405,8 +405,8 @@ fn alias_keys_do_not_disappear() {
     }
 }
 
-/// Local mirror of the *contract* `DockProfile` (WS-A adds `flatten extra` to the
-/// real type; this reference test does not depend on that cross-WS change).
+/// Local mirror of the *contract* `DockProfile` (adds `flatten extra` to the
+/// real type; this reference test does not depend on that change).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct ContractProfile {
@@ -538,6 +538,37 @@ fn widget_ids_are_canonicalized_to_the_reference_catalog() {
         ("worldclock@tokyo", "WorldClock"),
     ] {
         assert_eq!(canonical_widget_setting_id(input), expected, "{input}");
+    }
+}
+
+#[test]
+fn enabled_widget_comparisons_match_persisted_ids() {
+    let mut settings = DockSettings {
+        show_clock_widget: false,
+        show_system_stats_widget: false,
+        ..DockSettings::default()
+    };
+    let ids = [
+        " stats ",
+        "SystemStats",
+        "worldclock@tokyo",
+        "WorldClock",
+        "CUSTOM:Foo-bar",
+        "custom:foo-BAR",
+        "custom:foobar",
+        "unknown@a",
+        "unknown@b",
+    ];
+    for stored in ids {
+        settings.enabled_widgets = vec![stored.to_owned()];
+        for query in ids {
+            assert_eq!(
+                settings.is_widget_enabled(query),
+                canonical_widget_setting_id(stored)
+                    .eq_ignore_ascii_case(&canonical_widget_setting_id(query)),
+                "{stored} vs {query}",
+            );
+        }
     }
 }
 

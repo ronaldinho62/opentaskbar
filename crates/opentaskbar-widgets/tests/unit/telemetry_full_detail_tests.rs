@@ -160,18 +160,17 @@ fn gpu_counter_and_temperature_parsers() {
 }
 
 #[test]
-fn weather_forecast_parser_returns_up_to_five_days_after_today() {
+fn weather_forecast_parser_returns_three_days() {
     let root = serde_json::json!({
       "daily": {
-        "time": ["2026-11-26","2026-11-27","2026-11-28","2026-11-29","2026-11-30","2026-12-01","2026-12-02"],
-        "temperature_2m_max": [10.0,11.0,12.0,13.0,14.0,15.0,16.0],
-        "temperature_2m_min": [4.0,5.0,6.0,7.0,8.0,9.0,10.0],
-        "weather_code": [0,61,3,95,0,0,0]
+        "time": ["2026-11-26","2026-11-27","2026-11-28","2026-11-29"],
+        "temperature_2m_max": [10.0,11.0,12.0,13.0],
+        "temperature_2m_min": [4.0,5.0,6.0,7.0],
+        "weather_code": [0,61,3,95]
       }
     });
     let days = parse_weather_forecast(&root);
-    assert_eq!(days.len(), 5);
-    assert!(days[4].2.contains("15\u{b0}"));
+    assert_eq!(days.len(), 3);
     assert_eq!(days[0].1, "Rain");
     assert!(days[0].2.contains("11°"));
 }

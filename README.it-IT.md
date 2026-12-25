@@ -1,6 +1,6 @@
 # OpenTaskbar
 
-[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md)
+[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md) · [العربية](README.ar.md) · [Български](README.bg-BG.md) · [हिन्दी](README.hi-IN.md) · [Bahasa Indonesia](README.id-ID.md) · [සිංහල](README.si-LK.md) · [Српски (ћирилица)](README.sr-Cyrl-RS.md) · [Srpski (latinica)](README.sr-Latn-RS.md) · [Svenska](README.sv-SE.md) · [தமிழ்](README.ta-LK.md) · [粵語 (香港)](README.yue-Hant-HK.md)
 
 <div align="center">
 
@@ -10,17 +10,20 @@
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![Runtime](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![Runtime](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/opentaskbar/)
+
+[![Get it from Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9p9f67j3q5h8)
 
 <img src="docs/guides/screenshots/hero-desktop-2026-11.jpg" alt="OpenTaskbar sul desktop" width="100%" />
 <img src="docs/guides/screenshots/hero-dock-crop-2026-11.png" alt="Il dock flottante" width="100%" />
 
 </div>
 
-OpenTaskbar sostituisce la barra delle applicazioni di Windows con una fila flottante di icone app. Passa il mouse su un’icona e cresce; fai clic e l’app si apre. Funziona su Windows 10 e 11. Usa il programma di installazione MSI per metterlo nella cartella che vuoi, oppure esegui semplicemente l’EXE portatile: nessuna delle due opzioni richiede diritti di amministratore.
+OpenTaskbar sostituisce la barra delle applicazioni di Windows con una fila flottante di icone app. Passa il mouse su un’icona e cresce; fai clic e l’app si apre. Funziona su Windows 10 e 11 ed è disponibile anche nel Microsoft Store. Usa il programma di installazione MSI per metterlo nella cartella che vuoi, oppure esegui semplicemente l’EXE portatile: nessuna delle due opzioni richiede diritti di amministratore.
 
 ## Cosa puoi farci
 
@@ -28,9 +31,9 @@ OpenTaskbar sostituisce la barra delle applicazioni di Windows con una fila flot
 - **Tieni le app a portata di mano.** Trascina un’app sul dock per fissarla. Sposta le icone, raggruppa app correlate o crea una pila di cartelle. Trascina un’icona fuori dal dock per sfissarla.
 - **Raggiungi i controlli di Windows.** Start, Cerca, Visualizzazione attività e Cestino hanno pulsanti propri. Dai a Start, Cerca e Visualizzazione attività colori propri, o lasciali abbinati al tema. Il Cestino ha la stessa dimensione delle icone delle app e si ingrandisce e anima come loro. Fai clic destro su un’app per vedere la sua Jump List di Windows (attività fissate e file recenti).
 - **Nascondilo quando vuoi.** Scegli di tenerlo sempre visibile, nasconderlo quando una finestra lo copre, o mostrarlo solo quando sposti il mouse sul bordo. Si fa anche da parte per giochi e video a schermo intero.
-- **Rendilo tuo.** Spostalo in fondo, a sinistra o a destra dello schermo; cambia dimensione, angoli e trasparenza; scegli uno dei sei temi colore o aggiungi il tuo. Rendi il dock molto più piccolo o più grande, dimensiona le sue icone separatamente e avvicinale — vedi [Personalizza il dock](#personalizza-il-dock). Puoi cambiare anche le icone delle app — vedi [Temi](docs/guides/themes.md).
+- **Rendilo tuo.** Spostalo in fondo, a sinistra o a destra dello schermo; cambia dimensione, angoli e trasparenza; scegli uno dei dodici temi colore o aggiungi il tuo. Rendi il dock molto più piccolo o più grande, dimensiona le sue icone separatamente e avvicinale — vedi [Personalizza il dock](#personalizza-il-dock). Puoi cambiare anche le icone delle app — vedi [Temi](docs/guides/themes.md).
 - **Anima le tue icone.** Regola quanto si ingrandiscono le icone e scegli cosa succede quando punti, apri, ripristini o chiudi un’app, o quando chiede attenzione.
-- **Vedi cose utili a colpo d’occhio.** Nel catalogo compaiono 25 widget integrati, tra cui orologio e data, meteo, avanzamento del giorno, cronometro, conto alla rovescia, statistiche di sistema, velocità di rete, batteria, batteria Bluetooth, archiviazione, nove provider di quote IA, media, audio, impostazioni rapide, layout di tastiera, focus e screenshot. Folder Stacks e App Groups sono aiutanti solo per il dock; Mostra desktop è un’azione della shell. Puoi anche [aggiungere widget personalizzati](docs/guides/custom-widgets.md), caricati dinamicamente. Attiva **Uso IA compatto** per ridurre ogni quota IA al suo logo e a quanto resta del limite di 5 ore; puntaci sopra per espanderlo. **Media compatto** fa lo stesso per il widget media: si riduce alla copertina dell’album e a un’onda sonora che si muove con la musica, e si apre a titolo, artista e tempo rimasto.
+- **Vedi cose utili a colpo d’occhio.** Nel catalogo compaiono 62 widget integrati (65 in totale, comprese le aiutanti solo per il dock Folder Stacks e App Groups e l’azione shell Mostra desktop), tra cui orologio e data, meteo, avanzamento del giorno, cronometro, conto alla rovescia, statistiche di sistema, velocità di rete, batteria, batteria Bluetooth, archiviazione, nove provider di quote IA, media, audio, impostazioni rapide, layout di tastiera, focus e screenshot. Puoi anche [aggiungere widget personalizzati](docs/guides/custom-widgets.md), caricati dinamicamente. Attiva **Uso IA compatto** per ridurre ogni quota IA al suo logo e a quanto resta del limite di 5 ore; puntaci sopra per espanderlo. **Media compatto** fa lo stesso per il widget media: si riduce alla copertina dell’album e a un’onda sonora che si muove con la musica, e si apre a titolo, artista e tempo rimasto.
 - **Usa tutto lo schermo.** Con il dock in basso, le finestre massimizzate finiscono proprio sulla sua sommità, anche quando il dock è più corto della barra di Windows, e lo seguono quando lo ridimensioni.
 - **Usa ogni schermo.** Avere un dock su ogni monitor, oppure usa la striscia opzionale in alto sullo schermo.
 - **Funzionano anche tocco e penna.** Tocca per aprire, pressione lunga per il menu contestuale, trascina per riordinare, panoramica a due dita e scorrimento con flick sul dock, Dynamic Island e flyout. Le penne agiscono come contatti precisi, incluso l’hover. La finestra Impostazioni mantiene il classico comportamento tocco-come-mouse.
@@ -77,14 +80,20 @@ La finestra Impostazioni stessa ha un aspetto piatto e neutro: angoli piccoli, c
 
 ## Metterlo in funzione
 
+### Microsoft Store
+
+[Installa OpenTaskbar dal Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
+
 1. Vai su [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) e scarica il programma di installazione MSI: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (la maggior parte dei PC) oppure [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows a 32 bit).
 2. Fai doppio clic e scegli qualsiasi cartella nella pagina **Destination Folder**. Si installa solo per il tuo utente, aggiunge un collegamento al menu Start e si può rimuovere da Impostazioni → App. Nessun diritto di amministratore o software aggiuntivo necessario.
 
 Preferisci non installare nulla? Scarica invece [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (o la versione x86) e fai doppio clic: si esegue da ovunque tu lo metta. La build portatile controlla da sola le nuove versioni. Le release includono anche uno ZIP portatile, un pacchetto MSIX pronto per lo Store e `checksums.txt` (SHA-256) per la verifica.
 
-Ti servono Windows 10 (versione 2004 o successiva) o Windows 11. Vedi [Installazione](docs/guides/installing.md) per trasformazioni di lingua, distribuzione silenziosa e note sui gestori di pacchetti.
+Ti servono Windows 10 (versione 2004 o successiva) o Windows 11. Vedi [Installazione](docs/guides/installing.md) per trasformazioni di lingua, distribuzione silenziosa e note sui gestori di pacchetti. Vedi [Distribuzione e disponibilità](docs/guides/distribution.md) per tutti i canali ufficiali e lo stato dei cataloghi di terze parti.
 
-Per cambiare lingua o aspetto, apri **Impostazioni → Aspetto**. Ci sono 15 lingue, incluso il cinese tradizionale (Taiwan); vedi [Lingue](docs/guides/localization.md).
+Per cambiare lingua o aspetto, apri **Impostazioni → Aspetto**. Ci sono 25 lingue, incluso il cinese tradizionale (Taiwan); vedi [Lingue](docs/guides/localization.md).
 
 ## Privacy e licenza
 
@@ -93,7 +102,7 @@ OpenTaskbar non raccoglie nulla su di te. La build portatile controlla gli aggio
 <details>
 <summary><strong>Dettagli tecnici (per sviluppatori)</strong></summary>
 
-Versione **v0.3.5-dev** (canale di sviluppo; le release stabili vengono pubblicate come `vX.Y.Z-stable`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
+Versione **v0.3.7-stable** (canale stabile; le release di sviluppo usano `vX.Y.Z-<SHA Git HEAD di 8 caratteri>`). La radice del repository è un workspace Cargo; esegui tutti i comandi seguenti da lì.
 
 ### Compilare e verificare
 
@@ -116,10 +125,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 cargo xtask gate locale
+cargo xtask gate source
 cargo xtask gate version
 ```
 
-La compilazione richiede Rust 1.95+ (edition 2024, MSVC su Windows) e WiX 5.0.2 / Windows SDK per i programmi di installazione. Build generati e file di pacchetto sono conservati sotto `artifacts/`: intermedi Cargo in `artifacts/cargo/`, file portatili e di release versionati in `artifacts/release/`, pacchetti MSI in `artifacts/msi-rust/`, e lavoro e pacchetti MSIX in `artifacts/msix-rust/`.
+La compilazione richiede Rust 1.100+ (edition 2024, MSVC su Windows) e WiX 5.0.2 / Windows SDK per i programmi di installazione. Build generati e file di pacchetto sono conservati sotto `artifacts/`: intermedi Cargo in `artifacts/cargo/`, file portatili e di release versionati in `artifacts/release/`, pacchetti MSI in `artifacts/msi-rust/`, e lavoro e pacchetti MSIX in `artifacts/msix-rust/`.
 
 ```bash
 cargo xtask release --help
@@ -144,7 +154,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ```
 
-Le release di sviluppo usano automaticamente `vX.Y.Z-<SHA Git HEAD a 8 caratteri>` (es. `v0.3.5-0123abcd`); quelle stabili mantengono `vX.Y.Z-stable`. Il workspace usa `X.Y.Z-dev` o `X.Y.Z-stable`; i vecchi tag `dev.N` continuano a essere accettati per compatibilità. Il workflow Release accetta un tag vuoto. I tag espliciti devono corrispondere alla versione numerica del workspace, al canale, all’identità MSIX e, per i tag di commit, al Git HEAD. Nessuna versione sorgente viene incrementata automaticamente. L’app spedita incorpora il tag di release e confronta gli aggiornamenti di sviluppo con la stessa base per tempo di pubblicazione su GitHub, non per ordine SHA. I percorsi Windows sono normalizzati per strumenti di packaging esterni; UPX opera su un nome file di staging relativo e verifica l’EXE impacchettato prima della promozione. La CLI di release nativa fallisce velocemente e scrive gli output sotto `artifacts/`. `all` compila entrambe le architetture. MSI include 13 trasformazioni di lingua per architettura; MSIX resta non firmato per l’invio al Microsoft Store. Gli EXE portatili e i programmi MSI non sono firmati. Il generatore di manifesti deriva gli hash dei gestori di pacchetti dai checksum di release verificati; il manifesto di release e i descrittori WinGet/Scoop sono conservati in un artefatto tecnico CI di 90 giorni invece di essere pubblicati come asset (i descrittori sono rigenerabili da `checksums.txt` e dal tag). La pubblicazione resta un’operazione GitHub Actions autorizzata dal proprietario; la CLI non pubblica. Git viene trovato automaticamente da PATH, registro di Git for Windows, directory di installazione standard e posizioni portatili/comuni dei gestori (incluso GitHub Desktop). Per un’installazione insolita imposta `OPENTASKBAR_GIT` sul percorso assoluto dell’eseguibile. `cargo xtask release doctor` riporta il percorso risolto e la versione. È richiesto un checkout Git pulito: il manifesto di release registra commit sorgente, tag e SHA-256 di ogni artefatto. Il packaging verifica ogni artefatto e promuove una directory di staging verificata; in caso di errore viene conservato il bundle della release precedente. Non eseguire comandi di release concorrenti. Se un’esecuzione interrotta lascia `artifacts/release.backup` o `artifacts/release.lock`, verifica che nessun processo di release sia attivo prima di recuperare il backup o rimuovere il blocco obsoleto. Testa l’intera pipeline senza pubblicare via Actions → Manual Packaging → full_release sul branch in revisione. La validazione WinGet usa il client winget installato; se non disponibile in CI, esegui validate-manifests in locale. I vecchi script di packaging PowerShell sono andati in pensione.
+Le release di sviluppo usano automaticamente `vX.Y.Z-<SHA Git HEAD a 8 caratteri>` (es. `v0.3.5-0123abcd`); quelle stabili mantengono `vX.Y.Z-stable`. Il workspace usa `X.Y.Z-dev` o `X.Y.Z-stable`; i vecchi tag `dev.N` continuano a essere accettati per compatibilità. Il workflow Release accetta un tag vuoto. I tag espliciti devono corrispondere alla versione numerica del workspace, al canale, all’identità MSIX e, per i tag di commit, al Git HEAD. Nessuna versione sorgente viene incrementata automaticamente. L’app spedita incorpora il tag di release e confronta gli aggiornamenti di sviluppo con la stessa base per tempo di pubblicazione su GitHub, non per ordine SHA. I percorsi Windows sono normalizzati per strumenti di packaging esterni; UPX opera su un nome file di staging relativo e verifica l’EXE impacchettato prima della promozione. La CLI di release nativa fallisce velocemente e scrive gli output sotto `artifacts/`. `all` compila entrambe le architetture. MSI include 24 trasformazioni di lingua per architettura; MSIX resta non firmato per l’invio al Microsoft Store. Gli EXE portatili e i programmi MSI non sono firmati. Il generatore di manifesti deriva gli hash dei gestori di pacchetti dai checksum di release verificati; il manifesto di release e i descrittori WinGet/Scoop sono conservati in un artefatto tecnico CI di 90 giorni invece di essere pubblicati come asset (i descrittori sono rigenerabili da `checksums.txt` e dal tag). La pubblicazione resta un’operazione GitHub Actions autorizzata dal proprietario; la CLI non pubblica. Git viene trovato automaticamente da PATH, registro di Git for Windows, directory di installazione standard e posizioni portatili/comuni dei gestori (incluso GitHub Desktop). Per un’installazione insolita imposta `OPENTASKBAR_GIT` sul percorso assoluto dell’eseguibile. `cargo xtask release doctor` riporta il percorso risolto e la versione. È richiesto un checkout Git pulito: il manifesto di release registra commit sorgente, tag e SHA-256 di ogni artefatto. Il packaging verifica ogni artefatto e promuove una directory di staging verificata; in caso di errore viene conservato il bundle della release precedente. Non eseguire comandi di release concorrenti. Se un’esecuzione interrotta lascia `artifacts/release.backup` o `artifacts/release.lock`, verifica che nessun processo di release sia attivo prima di recuperare il backup o rimuovere il blocco obsoleto. Testa l’intera pipeline senza pubblicare via Actions → Manual Packaging → full_release sul branch in revisione. La validazione WinGet usa il client winget installato; se non disponibile in CI, esegui validate-manifests in locale. I vecchi script di packaging PowerShell sono andati in pensione.
 
 I test coprono la logica deterministica di impostazioni/i18n/recupero shell; il comportamento reale su Windows richiede i controlli manuali in [docs/development/windows-reliability-audit.md](docs/development/windows-reliability-audit.md). Note di design: [docs/development/windows-taskbar-model.md](docs/development/windows-taskbar-model.md).
 
@@ -161,6 +171,8 @@ Un dock inferiore riserva solo la sua barra visibile e lo spazio inferiore, su o
 | `--restore` | Riproduce il journal di recupero barra/flyout ed esce |
 | `--extract-icons` | Worker di estrazione icone guidato via stdin/stdout |
 | `--software-render` | Forza il rendering software per questo avvio |
+| `--uninstall-cleanup` | Rimuove artefatti di avvio e dati dell’app durante la disinstallazione |
+| `--read-jumplist` | Worker ausiliario che legge la Jump List di un’app |
 | `--update*` / `action=update*` | Argomenti di attivazione toast aggiornamento gestiti dall’updater integrato |
 
 Non ci sono modalità di avvio di file manager o pannello.
@@ -184,17 +196,13 @@ Le chiavi impostazioni sconosciute vengono conservate al salvataggio, il JSON no
 
 ### Catalogo widget
 
-Il catalogo integrato è generato da `crates/opentaskbar-app/src/widgets/registry.rs` e contiene 43 schede: Tempo e Meteo (Orologio e Data, Prayer, Meteo, Avanzamento giorno, Cronometro, Conto alla rovescia), Sistema e Hardware (Statistiche di sistema, Velocità di rete, Batteria, Batteria Bluetooth, Archiviazione), Quote IA (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Media e Controlli (Media, Audio, Impostazioni rapide, Layout tastiera), Produttività (Focus, Screenshot, Quick Notes, Todo, File Drop, Cronologia appunti, Email), Finanza (Valute, Cripto, Borsa) e Sviluppatore (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks e App Groups sono aiutanti solo per il dock, non schede di catalogo; Mostra desktop è un’azione shell senza chip nel dock. I widget personalizzati girano come processi locali separati e vengono aggiunti dinamicamente al catalogo.
+Il catalogo integrato è generato da `crates/opentaskbar-widgets-ui/src/registry.rs` e contiene 62 widget di catalogo (65 in totale, inclusi Folder Stacks, App Groups e l’azione shell Mostra desktop). I widget personalizzati girano come processi locali separati e vengono aggiunti dinamicamente al catalogo.
 
 ### Layout del codice
 
-| Crate | Responsabilità |
-| :--- | :--- |
-| `opentaskbar-core` | Schema impostazioni, i18n (15 cataloghi), percorsi, logging, logica deterministica |
-| `opentaskbar-shell` | Journal barra, riserva AppBar, riposizionamento flyout, watchdog |
-| `opentaskbar-app` | Dock DirectComposition e UI Impostazioni GPUI, catalogo widget, strato piattaforma Win32 |
+Il workspace comprende `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app` e `tools/xtask`.
 
-Le risorse incluse vivono in `resources/fonts/`, `resources/assets/` e `resources/themes/`; la radice contiene anche `packaging/msix/`, `scripts/`, `tests/reference/locales/` e `tools/watchdog/`. Le guide utente sono in `docs/guides/`, le note di ingegneria in `docs/development/`. La CI vive in `.github/workflows/`: `ci.yml` (fmt, clippy, test, build di release), `rust-ci.yml` (watchdog/x86 e gate locale) e `release.yml` (packaging con attestazione SLSA e scansione VirusTotal opzionale).
+Le risorse incluse vivono in `resources/fonts/`, `resources/assets/` e `resources/themes/`; la radice contiene anche `packaging/msix/`, e `tools/watchdog/`. Le guide utente sono in `docs/guides/`, le note di ingegneria in `docs/development/`. La CI vive in `.github/workflows/`: `ci.yml` (fmt, clippy, test, build di debug, controllo x86, MSRV, policy delle dipendenze, gate sorgente e locale) e `release.yml` (packaging con attestazione SLSA e scansione VirusTotal opzionale).
 
 ### Flag di funzionalità
 

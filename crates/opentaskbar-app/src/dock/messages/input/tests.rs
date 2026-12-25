@@ -203,19 +203,24 @@ fn start_press_avoids_sync_process_scan_and_capture_loss_clears_pressed_shell() 
 
     let wndproc = include_str!("../wndproc.rs");
     let capture = wndproc
-        .split("WM_CAPTURECHANGED =>")
+        .split("WM_CAPTURECHANGED |")
         .nth(1)
         .expect("WM_CAPTURECHANGED")
         .split("WM_RBUTTONUP =>")
         .next()
         .unwrap_or_default();
     assert!(
-        capture.contains("state.pressed_shell.take()"),
+        capture.contains("state.clear_pointer_press()")
+            && input
+                .split("fn clear_pointer_press")
+                .nth(1)
+                .and_then(|body| body.split("pub(crate) fn toggle_pin_for_slot").next())
+                .is_some_and(|body| body.contains("self.pressed_shell.take()")),
         "WM_CAPTURECHANGED must clear pressed_shell so shell press animations cannot spin forever"
     );
 
-    let visual = include_str!("../../visual.rs");
-    let vsync = visual
+    let producer = include_str!("../../vsync.rs");
+    let vsync = producer
         .split("let hr = unsafe { DwmFlush() };")
         .nth(1)
         .expect("DwmFlush check in dock-vsync");
@@ -230,13 +235,16 @@ fn middle_click_acts_only_on_the_press_target() {
     use MiddlePressTarget::{App, TrayPin, Widget};
     assert!(middle_press_matches(Some(App(2)), Some(App(2))));
     assert!(middle_press_matches(
-        Some(Widget("clock")),
-        Some(Widget("clock"))
+        Some(Widget("clock".to_owned())),
+        Some(Widget("clock".to_owned()))
     ));
     assert!(middle_press_matches(Some(TrayPin(1)), Some(TrayPin(1))));
     // Pressed A, released over B: no action (never the stale hover target).
     assert!(!middle_press_matches(Some(App(2)), Some(App(3))));
-    assert!(!middle_press_matches(Some(App(2)), Some(Widget("clock"))));
+    assert!(!middle_press_matches(
+        Some(App(2)),
+        Some(Widget("clock".to_owned()))
+    ));
     // Press began off-target or was cancelled: release over an item is inert.
     assert!(!middle_press_matches(None, Some(App(2))));
     assert!(!middle_press_matches(Some(App(2)), None));
@@ -283,25 +291,25 @@ fn group_middle_close_only_takes_primary_member_windows() {
         RunningWindow {
             hwnd: 1,
             pid: 10,
-            title: "Doc".to_owned(),
-            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Doc".into(),
+            exe_path: r"C:\Office\WINWORD.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
         RunningWindow {
             hwnd: 2,
             pid: 20,
-            title: "Sheet".to_owned(),
-            exe_path: r"C:\Office\EXCEL.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Sheet".into(),
+            exe_path: r"C:\Office\EXCEL.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
         RunningWindow {
             hwnd: 3,
             pid: 10,
-            title: "Doc 2".to_owned(),
-            exe_path: r"C:\Office\WINWORD.EXE".to_owned(),
-            aumid: String::new(),
+            title: "Doc 2".into(),
+            exe_path: r"C:\Office\WINWORD.EXE".into(),
+            aumid: "".into(),
             is_foreground: false,
         },
     ];
@@ -373,7 +381,7 @@ fn touch_right_click_and_pan_paths_cancel_the_press_first() {
 }
 
 #[test]
-fn keyboard_enter_opens_the_group_flyout_like_mouse_and_hotkey() {
+fn keyboard_enter_opens_the_group_flyout_for_a_group_slot() {
     let wndproc = include_str!("../wndproc.rs");
     let activate = wndproc
         .split("fn activate_keyboard_app")
@@ -384,12 +392,12 @@ fn keyboard_enter_opens_the_group_flyout_like_mouse_and_hotkey() {
         .unwrap_or_default();
     let flyout = activate
         .find("self.open_group_flyout(gidx, &launch_path);")
-        .expect("grouped slot must open the group flyout on Enter");
+        .expect("grouped slot must open its app flyout on Enter");
     let direct = activate
         .find("self.activate_dock_windows(idx, &identities)")
         .expect("ungrouped slots keep direct activation");
     assert!(
         flyout < direct,
-        "the group branch must win over direct window activation"
+        "the group flyout branch must win over direct window activation"
     );
 }

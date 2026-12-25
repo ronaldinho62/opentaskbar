@@ -5,11 +5,9 @@
 //! The monitor keeps a baseline AUMID set, re-arms after every notification,
 //! and never blocks callers: subscribers are invoked on the dedicated watch
 //! thread. A missing or inaccessible Taskband key simply disables the watch.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::redundant_closure_for_method_calls, clippy::single_match_else)]
 // The STOP_EVENT guard is deliberately held across worker publication so
 // stop_watch cannot observe a half-published event/handle pair.
@@ -30,6 +28,12 @@ use opentaskbar_core::log;
 
 const TASKBAND_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
 const FAVORITES_VALUE: &str = "Favorites";
+/// Upper bound for the binary `Favorites` blob before allocating a buffer for
+/// it. Real Explorer values are tens of KiB even with many pins; anything
+/// larger is same-user junk and must not turn one registry read into a
+/// multi-gigabyte allocation. Oversized values disable the watch for that
+/// change instead of parsing a truncated PIDL list.
+const MAX_FAVORITES_BYTES: u32 = 1024 * 1024;
 const REG_NOTIFY_CHANGE_NAME: u32 = 0x1;
 const REG_NOTIFY_CHANGE_ATTRIBUTES: u32 = 0x2;
 const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x4;
@@ -93,10 +97,6 @@ pub fn subscribe(listener: impl Fn(PinChange) + Send + 'static) {
     }
 }
 
-pub fn change_count() -> u64 {
-    CHANGE_COUNT.load(Ordering::Relaxed)
-}
-
 fn notify(change: PinChange) {
     CHANGE_COUNT.fetch_add(1, Ordering::Relaxed);
     let Ok(listeners) = LISTENERS.lock() else {
@@ -134,6 +134,14 @@ pub fn read_aumids() -> HashSet<String> {
             || size < 4
         {
             RegCloseKey(key);
+            return HashSet::new();
+        }
+        if size > MAX_FAVORITES_BYTES {
+            RegCloseKey(key);
+            log::warn(format!(
+                "Taskband Favorites value is {size} bytes (limit {MAX_FAVORITES_BYTES}); \
+                 skipping this pin-monitor read."
+            ));
             return HashSet::new();
         }
         let mut buffer = vec![0u8; size as usize];

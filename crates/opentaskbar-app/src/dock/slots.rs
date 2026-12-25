@@ -1,6 +1,16 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
+use crate::dock::sync::FrameGeometry;
 use crate::dock::*;
+use opentaskbar_core::wide;
+use std::borrow::Cow;
+use windows_sys::Win32::Graphics::Gdi::ValidateRect;
+use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BM_CLICK, EVENT_OBJECT_FOCUS, GetDlgItem, GetParent, HTTRANSPARENT, OBJID_CLIENT, PostMessageW,
+    SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, SetWindowTextW, ShowWindow,
+    WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WS_CHILD,
+};
 
 pub fn exe_display_name(exe_path: &str, fallback_title: &str) -> String {
     Path::new(exe_path)
@@ -176,7 +186,7 @@ pub fn pin_specs_match(a: &str, b: &str) -> bool {
     if a.trim().is_empty() || b.trim().is_empty() {
         return false;
     }
-    if a.eq_ignore_ascii_case(b) {
+    if pins::eq_ignore_unicode_case(a, b) {
         return true;
     }
     let pin_a = pins::pin_from_path(a);
@@ -228,18 +238,73 @@ pub fn merge_user_pins(
     }
 }
 
-pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
-    let mut items = pins::load_pins();
+pub(super) fn monitor_pin_snapshot(settings: &DockSettings) -> settings::MonitorDockPins {
+    settings::MonitorDockPins {
+        user_pinned_apps: settings.user_pinned_apps.clone(),
+        user_unpinned_apps: settings.user_unpinned_apps.clone(),
+        pin_order: settings.pin_order.clone(),
+        dock_item_order: settings.dock_item_order.clone(),
+        stack_folders: settings.stack_folders.clone(),
+    }
+}
+
+pub(super) fn apply_monitor_pin_snapshot(
+    settings: &mut DockSettings,
+    pins: &settings::MonitorDockPins,
+) {
+    settings.user_pinned_apps.clone_from(&pins.user_pinned_apps);
+    settings
+        .user_unpinned_apps
+        .clone_from(&pins.user_unpinned_apps);
+    settings.pin_order.clone_from(&pins.pin_order);
+    settings.dock_item_order.clone_from(&pins.dock_item_order);
+    settings.stack_folders.clone_from(&pins.stack_folders);
+}
+
+pub(super) fn scoped_dock_settings(
+    mut settings: DockSettings,
+    monitor: &MonitorInfo,
+    secondary: bool,
+) -> DockSettings {
+    let id = monitor.settings_id();
+    if secondary && let Some(stable_id) = monitor.stable_id.as_deref() {
+        settings.apply_monitor_dock_profile(stable_id);
+    }
+    if !settings.mirror_main_dock
+        && let Some(pins) = settings.monitor_dock_pins.get(id).cloned()
+    {
+        apply_monitor_pin_snapshot(&mut settings, &pins);
+    }
+    if monitor_widgets_only(&settings, monitor.stable_id.as_deref(), secondary) {
+        settings.stack_folders.clear();
+    }
+    settings
+}
+
+/// Loads the pin directory and packaged pins once for a startup or a
+/// settings/pin change. Identities (shortcut targets, packaged apps) may have
+/// changed with it, so the memoized identity resolutions are dropped first.
+pub fn load_base_pins() -> Vec<PinnedApp> {
+    pins::invalidate_identity_memos();
+    pins::load_pins()
+}
+
+/// Derives one dock's effective pin list from an already loaded base set.
+/// Only settings-specific merging and ordering run: extra monitors never
+/// re-read the pin directory and never drop the identity memos warmed by the
+/// first load.
+pub fn effective_pins(base: &[PinnedApp], settings: &DockSettings) -> Vec<PinnedApp> {
+    let mut items = base.to_vec();
     merge_user_pins(&mut items, settings, pins::pin_from_path);
     if let Some(ref order) = settings.pin_order {
         items.sort_by_key(|p| {
             order
                 .iter()
-                .position(|saved| saved.eq_ignore_ascii_case(&p.launch_path))
+                .position(|saved| pins::eq_ignore_unicode_case(saved, &p.launch_path))
                 .unwrap_or(usize::MAX)
         });
     }
-    // WS-8 live placement: resolve the saved item order through the same
+    // live placement: resolve the saved item order through the same
     // pinned-group policy the settings UI previews. `End` / `InWidgets` move the
     // Start token into the trailing group instead of leaving the setting inert.
     let mut tokens: Vec<String> = settings.dock_item_order.clone();
@@ -252,6 +317,13 @@ pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
             .unwrap_or(usize::MAX)
     });
     items
+}
+
+/// Loads the pin set and derives the effective pins for one dock. Change
+/// paths (settings edit, pin update) use this; startup loads the base once
+/// with [`load_base_pins`] and derives every monitor with [`effective_pins`].
+pub fn load_effective_pins(settings: &DockSettings) -> Vec<PinnedApp> {
+    effective_pins(&load_base_pins(), settings)
 }
 
 /// Retain individual notification icon identities in the settings.
@@ -286,16 +358,34 @@ pub fn is_frame_host_exe(path: &str) -> bool {
     file.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
-pub fn normalized_exe_path(path: &str) -> String {
-    let path = path.trim().to_ascii_lowercase();
+pub fn normalized_exe_path(path: &str) -> Cow<'_, str> {
+    let trimmed = path.trim();
+    // Fast path: already lowercase, separator-normalized and unprefixed, so
+    // every step below would be the identity.
+    if !trimmed.chars().any(char::is_uppercase)
+        && !trimmed.contains('/')
+        && !trimmed.ends_with('\\')
+        && !trimmed.starts_with(r"\\?\")
+        && !trimmed.starts_with(r"\??\")
+    {
+        return Cow::Borrowed(trimmed);
+    }
+    let lowered: Cow<'_, str> = if !trimmed.chars().any(char::is_uppercase) {
+        Cow::Borrowed(trimmed)
+    } else if trimmed.is_ascii() {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    };
+    let path = lowered.as_ref();
     let extended_unc = path
         .strip_prefix(r"\\?\unc\")
         .or_else(|| path.strip_prefix(r"\??\unc\"));
     if let Some(rest) = extended_unc {
         return if extended_path_segments_are_normalizable(rest) {
-            format!(r"\\{rest}")
+            Cow::Owned(format!(r"\\{rest}"))
         } else {
-            path
+            lowered
         };
     }
     if let Some(rest) = path
@@ -305,12 +395,23 @@ pub fn normalized_exe_path(path: &str) -> String {
         let is_drive_path =
             rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes().get(2) == Some(&b'\\');
         return if is_drive_path && extended_path_segments_are_normalizable(rest) {
-            rest.trim_end_matches('\\').to_owned()
+            Cow::Owned(rest.trim_end_matches('\\').to_owned())
         } else {
-            path
+            lowered
         };
     }
-    path.replace('/', "\\").trim_end_matches('\\').to_owned()
+    match lowered {
+        Cow::Borrowed(path) if !path.contains('/') && !path.ends_with('\\') => Cow::Borrowed(path),
+        lowered => {
+            let mut normalized = lowered.into_owned();
+            if normalized.contains('/') {
+                normalized = normalized.replace('/', "\\");
+            }
+            let len = normalized.trim_end_matches('\\').len();
+            normalized.truncate(len);
+            Cow::Owned(normalized)
+        }
+    }
 }
 
 pub fn extended_path_segments_are_normalizable(path: &str) -> bool {
@@ -505,7 +606,7 @@ pub fn running_slot_identity(
                 .filter(|id| is_apps_folder_aumid(id) || is_frame_host_exe(exe_for_icons))
                 .map(|id| format!(r"shell:AppsFolder\{id}"))
         });
-    let fallback_exe = rep.map_or("", |w| w.exe_path.as_str());
+    let fallback_exe = rep.map_or("", |w| w.exe_path.as_ref());
     let icon_source = candidates
         .first()
         .cloned()
@@ -614,8 +715,9 @@ fn is_chromium_browser_exe(exe: &str) -> bool {
 /// Returns `true` when `aumid` identifies a Chromium-installed PWA
 /// (e.g. `Vivaldi._crx_<id>`, `Chrome._crx_<id>`, `MSEdge._crx_<id>`).
 fn is_chromium_pwa_aumid(aumid: &str) -> bool {
-    let lower = aumid.trim().to_ascii_lowercase();
-    lower.contains("._crx_") || lower.starts_with("crx_")
+    let bytes = aumid.trim().as_bytes();
+    (bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"crx_"))
+        || bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"._crx_"))
 }
 
 /// Whether a browser executable pin (`own_aumid`) is allowed to absorb a window
@@ -652,7 +754,11 @@ pub fn running_group_key(win: &RunningWindow, aggregate_by_exe: bool) -> String 
             || is_chromium_browser_exe(&exe)
             || is_chromium_pwa_aumid(aumid))
     {
-        format!("aumid:{}", aumid.to_ascii_lowercase())
+        // Build the key directly instead of lowercasing into a temporary.
+        let mut key = String::with_capacity(6 + aumid.len());
+        key.push_str("aumid:");
+        key.extend(aumid.chars().map(|c| c.to_ascii_lowercase()));
+        key
     } else if frame_host || exe.is_empty() {
         // Unattached ApplicationFrameHost window or elevated/restricted window
         // without an AUMID or readable image path: isolate by HWND so distinct
@@ -688,13 +794,19 @@ pub fn pin_real_exe_lower(pin: &PinnedApp) -> Option<String> {
         })
 }
 
-/// Stable cache key for a dock slot's icon surface/retry state. Chrome exposes
-/// profile-badged window icons, so each live profile needs its own window key
-/// even when all profiles share the same executable icon source. When a slot has
-/// no `exe_path` or `aumid` (empty `icon_source`) but does have a live HWND
-/// (e.g., elevated Task Manager), falls back to `"hwnd:<handle>"` so
-/// `extract_hwnd_icon_bgra` still runs and caches cleanly.
+/// Stable cache key for a dock slot's icon surface/retry state, as stored on
+/// the slot by [`build_slot_list`]. See [`compute_slot_icon_key`] for the rules.
 pub fn slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
+    slot.icon_key.as_deref().map(Cow::Borrowed)
+}
+
+/// Computes [`slot_icon_key`] for `slot`. Chrome exposes profile-badged window
+/// icons, so each live profile needs its own window key even when all profiles
+/// share the same executable icon source. When a slot has no `exe_path` or
+/// `aumid` (empty `icon_source`) but does have a live HWND (e.g., elevated Task
+/// Manager), falls back to `"hwnd:<handle>"` so `extract_hwnd_icon_bgra` still
+/// runs and caches cleanly.
+pub fn compute_slot_icon_key(slot: &DockSlot) -> Option<Cow<'_, str>> {
     if let Some(id) = slot.aumid.as_deref()
         && let Some(hwnd) = slot.rep_hwnd.filter(|&hwnd| hwnd != 0)
         && (is_chromium_pwa_aumid(id)
@@ -774,18 +886,18 @@ pub struct MosaicCell {
 /// 2 = side-by-side pair, 3 = one over two, 4+ = 2x2 grid of the first
 /// four members. Never returns more than four cells.
 #[must_use]
-pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
+pub fn group_mosaic_cells(count: usize) -> &'static [MosaicCell] {
     const CELL: f32 = 0.44;
     const LO: f32 = 0.26;
     const HI: f32 = 0.74;
     match count {
-        0 => Vec::new(),
-        1 => vec![MosaicCell {
+        0 => &[],
+        1 => &[MosaicCell {
             center_x: 0.5,
             center_y: 0.5,
             size: 1.0,
         }],
-        2 => vec![
+        2 => &[
             MosaicCell {
                 center_x: LO,
                 center_y: 0.5,
@@ -797,7 +909,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        3 => vec![
+        3 => &[
             MosaicCell {
                 center_x: 0.5,
                 center_y: LO,
@@ -814,7 +926,7 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
                 size: CELL,
             },
         ],
-        _ => vec![
+        _ => &[
             MosaicCell {
                 center_x: LO,
                 center_y: LO,
@@ -839,20 +951,20 @@ pub fn group_mosaic_cells(count: usize) -> Vec<MosaicCell> {
     }
 }
 
-/// Desired column count for the group flyout grid at `member_count` tiles:
-/// pairs/triples stay in one row, four forms a balanced 2x2, larger groups
-/// use up to four columns and scroll vertically inside the flyout.
-#[must_use]
-pub fn group_flyout_columns(member_count: usize) -> usize {
+/// Chooses a compact, balanced grid for a group's app tiles.
+pub(crate) fn group_flyout_columns(member_count: usize) -> usize {
     match member_count {
         0 | 1 => 1,
-        2 => 2,
         3 => 3,
-        4 => 2,
-        _ => 4,
+        count => {
+            let mut columns = 2;
+            while columns * columns < count {
+                columns += 1;
+            }
+            columns.clamp(2, 5)
+        }
     }
 }
-
 /// Chrome's live window icon already contains a profile avatar in the right
 /// half of its artwork (top on Windows 11, bottom on Windows 10). Place a
 /// native taskbar overlay over that same area, including for Chrome web apps
@@ -997,13 +1109,15 @@ pub fn group_member_matches_window(member_path: &str, window: &RunningWindow) ->
         || pin_specs_match(member, w_exe)
 }
 
-pub fn group_member_matches_slot(
-    member_path: &str,
+/// Matches an app identity spec against `slot` using only in-memory slot, pin
+/// and running-window state (never touches the filesystem).
+pub fn app_spec_matches_slot(
+    spec: &str,
     slot: &DockSlot,
     pins: &[PinnedApp],
     running_windows: &[RunningWindow],
 ) -> bool {
-    let member = member_path.trim();
+    let member = spec.trim();
     if member.is_empty() {
         return false;
     }
@@ -1034,18 +1148,16 @@ pub fn group_member_matches_slot(
     {
         return true;
     }
-    // Last resort, only after every fast path missed: the member spec and the
-    // slot launch path may be different persisted forms of the same app (a
-    // `.lnk` shortcut vs its resolved exe, or a packaged AppsFolder target).
-    if pin_specs_match(member, &slot.launch_path) {
-        return true;
-    }
-    // `pin_specs_match` builds pins from paths, which needs the files to exist;
-    // an in-memory pin model already carrying the shortcut's resolved target
-    // covers the same cross-form match without touching the filesystem. The
-    // target is also compared directly because `spec_matches_pin` only consults
-    // it for packaged pins, while a classic shortcut pin has no AUMID.
+    specs_share_pin(member, slot.launch_path.trim(), pins)
+}
+
+/// Whether one pin answers to both specs. A pin model already carrying the
+/// shortcut's resolved target covers cross-form matches (`.lnk` vs exe, packaged
+/// targets) without touching the filesystem.
+pub(crate) fn specs_share_pin(first: &str, second: &str, pins: &[PinnedApp]) -> bool {
     pins.iter().any(|pin| {
+        // The target is also compared directly because `spec_matches_pin` only
+        // consults it for packaged pins, while a classic shortcut pin has no AUMID.
         let target_matches = |spec: &str| {
             pin.target_exe.as_deref().is_some_and(|target| {
                 let target = target.trim();
@@ -1054,10 +1166,26 @@ pub fn group_member_matches_slot(
                     && target.eq_ignore_ascii_case(spec)
             })
         };
-        (pins::spec_matches_pin(member, pin) || target_matches(member))
-            && (pins::spec_matches_pin(slot.launch_path.trim(), pin)
-                || target_matches(slot.launch_path.trim()))
+        [first, second]
+            .iter()
+            .all(|spec| pins::spec_matches_pin(spec, pin) || target_matches(spec))
     })
+}
+
+pub fn group_member_matches_slot(
+    member_path: &str,
+    slot: &DockSlot,
+    pins: &[PinnedApp],
+    running_windows: &[RunningWindow],
+) -> bool {
+    let member = member_path.trim();
+    if member.is_empty() {
+        return false;
+    }
+    // Last resort after the in-memory checks miss: `pin_specs_match` resolves
+    // cross-form specs (e.g. a `.lnk` shortcut vs its resolved exe) on disk.
+    app_spec_matches_slot(member, slot, pins, running_windows)
+        || pin_specs_match(member, &slot.launch_path)
 }
 
 /// Windows of a combined group list that belong to the primary (first)
@@ -1113,22 +1241,37 @@ pub fn middle_click_close_windows(
 }
 
 pub fn group_member_title(member_path: &str, slots: &[DockSlot]) -> String {
-    if let Some(slot) = slots.iter().find(|s| {
-        s.launch_path
-            .trim()
-            .eq_ignore_ascii_case(member_path.trim())
-    }) && !slot.label.trim().is_empty()
+    // A collapsed group slot borrows its first member's launch path and AUMID
+    // but is labelled with the group name; app names live in `group_members`.
+    let apps = || {
+        slots.iter().flat_map(|slot| {
+            let own = slot.group_index.is_none().then_some((
+                slot.launch_path.as_str(),
+                slot.aumid.as_deref(),
+                slot.label.as_str(),
+            ));
+            let members = slot.group_members.iter().map(|member| {
+                (
+                    member.launch_path.as_str(),
+                    member.aumid.as_deref(),
+                    member.label.as_str(),
+                )
+            });
+            own.into_iter().chain(members)
+        })
+    };
+    if let Some((_, _, label)) =
+        apps().find(|(path, _, _)| path.trim().eq_ignore_ascii_case(member_path.trim()))
+        && !label.trim().is_empty()
     {
-        return slot.label.clone();
+        return label.to_owned();
     }
     if let Some(aumid) = apps_folder_aumid_from_spec(member_path) {
-        if let Some(slot) = slots.iter().find(|s| {
-            s.aumid
-                .as_deref()
-                .is_some_and(|id| id.trim().eq_ignore_ascii_case(aumid))
-        }) && !slot.label.trim().is_empty()
+        if let Some((_, _, label)) =
+            apps().find(|(_, id, _)| id.is_some_and(|id| id.trim().eq_ignore_ascii_case(aumid)))
+            && !label.trim().is_empty()
         {
-            return slot.label.clone();
+            return label.to_owned();
         }
         if let Some(packaged) = pins::resolve_packaged_app(aumid) {
             return packaged.name;
@@ -1167,6 +1310,139 @@ pub fn build_slots_for(
     prev: &[DockSlot],
     settings: &DockSettings,
 ) -> Vec<DockSlot> {
+    build_slot_list(pins, running, Some(prev), settings)
+}
+
+/// A light strip shows running applications while keeping inactive pins on the
+/// main or mirrored Dock. Matching against the pins preserves app identity.
+pub(super) fn build_dock_slots(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    previous: Option<&[DockSlot]>,
+    settings: &DockSettings,
+    running_only: bool,
+    widgets_only: bool,
+) -> Vec<DockSlot> {
+    if widgets_only {
+        return Vec::new();
+    }
+    let mut slots = build_slot_list(pins, running, previous, settings);
+    if running_only {
+        slots.retain(|slot| !slot.windows.is_empty());
+    }
+    slots
+}
+
+/// Digest of every input [`build_slot_list`] reads for one dock.
+///
+/// `sync_slots` rebuilds the whole slot vector on every poll. When this digest
+/// still matches the one recorded for the current `slots` and no slot animation
+/// is pending, the rebuild would reproduce the existing list exactly, so it is
+/// skipped and the retained allocations (and in-place badge/attention state)
+/// are kept instead.
+///
+/// Keep this in sync with `build_slot_list` and `collapse_app_groups`: every
+/// settings field they read must be folded in here, or a settings edit could
+/// leave the cached list stale. `slot_build_signature_tracks_every_build_input`
+/// covers the current set.
+pub(super) fn slot_build_signature(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    settings: &DockSettings,
+    running_only: bool,
+    widgets_only: bool,
+    animate_closes: bool,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    pins.len().hash(&mut hash);
+    for pin in pins {
+        pin.name.hash(&mut hash);
+        pin.launch_path.hash(&mut hash);
+        pin.target_exe.hash(&mut hash);
+        pin.aumid.hash(&mut hash);
+        pin.icon_source.hash(&mut hash);
+    }
+    // Enumeration order matters: the group order follows it.
+    running.len().hash(&mut hash);
+    for window in running {
+        window.hwnd.hash(&mut hash);
+        window.pid.hash(&mut hash);
+        window.title.hash(&mut hash);
+        window.exe_path.hash(&mut hash);
+        window.aumid.hash(&mut hash);
+        window.is_foreground.hash(&mut hash);
+    }
+    layout::aggregate_by_executable_path(settings).hash(&mut hash);
+    effective_animations_enabled(settings.animations_enabled, settings.focus_mode).hash(&mut hash);
+    appear_duration(&settings.icon_animations.appear).hash(&mut hash);
+    vanish_duration(&settings.icon_animations.vanish).hash(&mut hash);
+    settings.app_groups.len().hash(&mut hash);
+    for group in &settings.app_groups {
+        group.id.hash(&mut hash);
+        group.name.hash(&mut hash);
+        group.executable_paths.hash(&mut hash);
+    }
+    running_only.hash(&mut hash);
+    widgets_only.hash(&mut hash);
+    animate_closes.hash(&mut hash);
+    hash.finish()
+}
+
+pub(super) fn monitor_widgets_only(
+    settings: &DockSettings,
+    monitor: Option<&str>,
+    is_secondary: bool,
+) -> bool {
+    is_secondary
+        && monitor
+            .and_then(|id| settings.monitor_dock_profile(id))
+            .is_some_and(|profile| profile.mode == settings::MonitorDockMode::WidgetsOnly)
+}
+
+pub(super) fn light_strip_running_only(
+    settings: &DockSettings,
+    monitor: Option<&str>,
+    light_strip: bool,
+) -> bool {
+    light_strip
+        && (settings.mirror_main_dock
+            || monitor
+                .and_then(|id| settings.monitor_dock_profile(id))
+                .is_some_and(|profile| profile.mode == settings::MonitorDockMode::LightStrip))
+}
+
+/// Preview-card order must not reshuffle when a window is activated: native
+/// taskbar previews keep their positions, while EnumWindows z-order (our
+/// enumeration source) promotes the foreground window to the front. Windows
+/// already present in the previous slot snapshot keep that relative order;
+/// genuinely new windows append at the end in enumeration order.
+fn stable_preview_order<'a, 'w>(
+    list: &'a [&'w RunningWindow],
+    old: &DockSlot,
+) -> Cow<'a, [&'w RunningWindow]> {
+    if list.len() < 2 || old.windows.len() < 2 {
+        return Cow::Borrowed(list);
+    }
+    let mut ordered: Vec<&RunningWindow> = list.to_vec();
+    // Stable sort: equal keys (new windows) keep enumeration order. Window
+    // groups are small, so a linear position lookup avoids a per-poll map.
+    ordered.sort_by_key(|win| {
+        old.windows
+            .iter()
+            .position(|item| item.hwnd == win.hwnd)
+            .unwrap_or(usize::MAX)
+    });
+    Cow::Owned(ordered)
+}
+
+pub(super) fn build_slot_list(
+    pins: &[PinnedApp],
+    running: &[RunningWindow],
+    previous: Option<&[DockSlot]>,
+    settings: &DockSettings,
+) -> Vec<DockSlot> {
+    let prev = previous.unwrap_or_default();
     let aggregate = layout::aggregate_by_executable_path(settings);
     // Deterministic ordering preserving exact window enumeration order (never HashMap iteration).
     let mut groups: Vec<(String, Vec<&RunningWindow>)> = Vec::new();
@@ -1309,7 +1585,6 @@ pub fn build_slots_for(
         let Some(stem) = Path::new(pin.launch_path.trim())
             .file_stem()
             .and_then(|s| s.to_str())
-            .map(str::to_lowercase)
         else {
             continue;
         };
@@ -1323,7 +1598,7 @@ pub fn build_slots_for(
                 && Path::new(path)
                     .file_stem()
                     .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&stem)))
+                    .is_some_and(|s| pins::eq_ignore_unicode_case(s, stem)))
             .then_some(idx)
         });
         if let Some(idx) = matched_idx {
@@ -1332,10 +1607,11 @@ pub fn build_slots_for(
         }
     }
 
+    let pin_keys: Vec<String> = pins.iter().map(|p| p.launch_path.to_lowercase()).collect();
     let mut next: Vec<DockSlot> = Vec::with_capacity(pins.len() + groups.len());
-    let mut emitted_keys: HashSet<String> = HashSet::new();
+    let mut emitted_keys: HashSet<&str> = HashSet::new();
     let now = Instant::now();
-    let animate_new = !prev.is_empty()
+    let animate_new = previous.is_some()
         && effective_animations_enabled(settings.animations_enabled, settings.focus_mode);
 
     for old in prev {
@@ -1343,9 +1619,9 @@ pub fn build_slots_for(
             if let Some((pin_idx, pin)) = pins
                 .iter()
                 .enumerate()
-                .find(|(_, p)| p.launch_path.eq_ignore_ascii_case(&old.key))
+                .find(|(idx, _)| pin_keys[*idx].eq_ignore_ascii_case(&old.key))
             {
-                let key = pin.launch_path.to_lowercase();
+                let key = &pin_keys[pin_idx];
                 let list = pin_matches[pin_idx].as_slice();
                 let (aumid, icon_source, icon_candidates, rep_hwnd) =
                     pinned_slot_identity(pin, list);
@@ -1371,9 +1647,10 @@ pub fn build_slots_for(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
-                emitted_keys.insert(key.clone());
+                emitted_keys.insert(key.as_str());
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
-                    key,
+                    key: key.clone(),
                     pinned: true,
                     label: pin.name.clone(),
                     launch_path: pin.launch_path.clone(),
@@ -1381,12 +1658,12 @@ pub fn build_slots_for(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,
                             pid: w.pid,
-                            title: w.title.clone(),
+                            title: w.title.to_string(),
                         })
                         .collect(),
                     is_foreground,
@@ -1422,9 +1699,7 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
-                    secondary_label: None,
+                    icon_key: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1435,11 +1710,13 @@ pub fn build_slots_for(
             let matched_group_idx = group_index
                 .get(&old.key)
                 .copied()
-                .filter(|&idx| !claimed_group[idx] && !emitted_keys.contains(&groups[idx].0))
+                .filter(|&idx| {
+                    !claimed_group[idx] && !emitted_keys.contains(groups[idx].0.as_str())
+                })
                 .or_else(|| {
                     groups.iter().enumerate().find_map(|(idx, (key, list))| {
                         (!claimed_group[idx]
-                            && !emitted_keys.contains(key)
+                            && !emitted_keys.contains(key.as_str())
                             && list
                                 .iter()
                                 .any(|w| old.windows.iter().any(|prev_w| prev_w.hwnd == w.hwnd)))
@@ -1448,7 +1725,7 @@ pub fn build_slots_for(
                 });
             if let Some(group_idx) = matched_group_idx {
                 let (group_key, list) = &groups[group_idx];
-                emitted_keys.insert(group_key.clone());
+                emitted_keys.insert(group_key.as_str());
                 let (new_aumid, new_label, new_launch, new_icon_source, new_candidates, rep_hwnd) =
                     running_slot_identity(list);
                 let identity_upgraded = group_key != &old.key
@@ -1502,6 +1779,7 @@ pub fn build_slots_for(
                 } else {
                     merge_slot_badge(title_badge, alert_badge)
                 };
+                let ordered = stable_preview_order(list, old);
                 next.push(DockSlot {
                     key: group_key.clone(),
                     pinned: false,
@@ -1511,12 +1789,12 @@ pub fn build_slots_for(
                     icon_source,
                     icon_candidates,
                     rep_hwnd,
-                    windows: list
+                    windows: ordered
                         .iter()
                         .map(|w| PreviewItem {
                             hwnd: w.hwnd,
                             pid: w.pid,
-                            title: w.title.clone(),
+                            title: w.title.to_string(),
                         })
                         .collect(),
                     is_foreground,
@@ -1552,9 +1830,7 @@ pub fn build_slots_for(
                     group_index: None,
                     group_id: String::new(),
                     secondary_icon_source: None,
-                    secondary_icon_candidates: Vec::new(),
-                    secondary_rep_hwnd: None,
-                    secondary_label: None,
+                    icon_key: None,
                     group_members: Vec::new(),
                 });
             }
@@ -1562,8 +1838,8 @@ pub fn build_slots_for(
     }
 
     for (pin_idx, pin) in pins.iter().enumerate() {
-        let key = pin.launch_path.to_lowercase();
-        if emitted_keys.contains(&key) {
+        let key = &pin_keys[pin_idx];
+        if emitted_keys.contains(key.as_str()) {
             continue;
         }
         let list = pin_matches[pin_idx].as_slice();
@@ -1575,9 +1851,9 @@ pub fn build_slots_for(
         } else {
             0
         };
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         next.push(DockSlot {
-            key,
+            key: key.clone(),
             pinned: true,
             label: pin.name.clone(),
             launch_path: pin.launch_path.clone(),
@@ -1590,7 +1866,7 @@ pub fn build_slots_for(
                 .map(|w| PreviewItem {
                     hwnd: w.hwnd,
                     pid: w.pid,
-                    title: w.title.clone(),
+                    title: w.title.to_string(),
                 })
                 .collect(),
             is_foreground,
@@ -1618,18 +1894,16 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
-            secondary_label: None,
+            icon_key: None,
             group_members: Vec::new(),
         });
     }
 
     for (idx, (key, list)) in groups.iter().enumerate() {
-        if claimed_group[idx] || emitted_keys.contains(key) {
+        if claimed_group[idx] || emitted_keys.contains(key.as_str()) {
             continue;
         }
-        emitted_keys.insert(key.clone());
+        emitted_keys.insert(key.as_str());
         let (aumid, label, launch_path, icon_source, icon_candidates, rep_hwnd) =
             running_slot_identity(list);
         let is_foreground = list.iter().any(|w| w.is_foreground);
@@ -1653,7 +1927,7 @@ pub fn build_slots_for(
                 .map(|w| PreviewItem {
                     hwnd: w.hwnd,
                     pid: w.pid,
-                    title: w.title.clone(),
+                    title: w.title.to_string(),
                 })
                 .collect(),
             is_foreground,
@@ -1691,18 +1965,21 @@ pub fn build_slots_for(
             group_index: None,
             group_id: String::new(),
             secondary_icon_source: None,
-            secondary_icon_candidates: Vec::new(),
-            secondary_rep_hwnd: None,
-            secondary_label: None,
+            icon_key: None,
             group_members: Vec::new(),
         });
     }
 
     collapse_app_groups(&mut next, settings, pins, running, prev);
+    // One key computation per slot per poll instead of per slot per frame.
+    // Every field the key reads is fixed once the list is built.
+    for slot in &mut next {
+        slot.icon_key = compute_slot_icon_key(slot).map(Cow::into_owned);
+    }
     next
 }
 
-/// Collapses multi-app groups (`settings.app_groups` with >= 2 members) into
+/// Collapses app groups (`settings.app_groups` with >= 1 member) into
 /// single slots in the app strip: an adaptive mosaic of the first four
 /// members in group order (see `group_mosaic_cells`), combined running
 /// windows/badges.
@@ -1714,7 +1991,7 @@ pub fn collapse_app_groups(
     prev: &[DockSlot],
 ) {
     for (gidx, group) in settings.app_groups.iter().enumerate() {
-        if group.executable_paths.len() < 2 {
+        if group.executable_paths.is_empty() {
             continue;
         }
         let mut member_indices: Vec<usize> = Vec::new();
@@ -1753,12 +2030,17 @@ pub fn collapse_app_groups(
                     s.label.clone(),
                 );
             }
+            // Lowest HWND (earliest-created window) among the member's running
+            // windows, never the first one in enumeration (Z) order: an
+            // activation must not flip which window represents the member, or
+            // every tick would report a structural group-slot change.
             if let Some(win) = running
                 .iter()
-                .find(|w| group_member_matches_window(path, w))
+                .filter(|w| group_member_matches_window(path, w))
+                .min_by_key(|w| w.hwnd)
             {
                 let exe = if !win.exe_path.trim().is_empty() {
-                    win.exe_path.clone()
+                    win.exe_path.to_string()
                 } else {
                     path.to_owned()
                 };
@@ -1822,7 +2104,8 @@ pub fn collapse_app_groups(
             primary_hwnd,
             _,
         ) = resolved[0].clone();
-        let (_, _, sec_icon_source, sec_candidates, sec_hwnd, sec_label) = resolved[1].clone();
+        let (_, _, sec_icon_source, _, _, _sec_label) =
+            resolved.get(1).cloned().unwrap_or_default();
 
         let mut combined_windows = Vec::new();
         let mut is_foreground = false;
@@ -1848,7 +2131,7 @@ pub fn collapse_app_groups(
             key: group_key,
             pinned: true,
             label: if group.name.trim().is_empty() {
-                loc::t("AppGroups")
+                loc::t(loc::Key::AppGroups).to_owned()
             } else {
                 group.name.clone()
             },
@@ -1888,9 +2171,7 @@ pub fn collapse_app_groups(
             group_index: Some(gidx),
             group_id: group.id.clone(),
             secondary_icon_source: (!sec_icon_source.trim().is_empty()).then_some(sec_icon_source),
-            secondary_icon_candidates: sec_candidates,
-            secondary_rep_hwnd: sec_hwnd,
-            secondary_label: Some(sec_label),
+            icon_key: None,
             group_members,
         };
 
@@ -1905,70 +2186,166 @@ pub fn collapse_app_groups(
     }
 }
 
-/// Test/back-compatibility wrapper using default settings (executable grouping).
-pub fn build_slots(
-    pins: &[PinnedApp],
-    running: &[RunningWindow],
-    prev: &[DockSlot],
-) -> Vec<DockSlot> {
-    build_slots_for(pins, running, prev, &DockSettings::default())
+/// Normalized time `0..=1` of a close animation.
+fn close_time(started: Instant, duration: Duration, now: Instant) -> f32 {
+    (now.saturating_duration_since(started).as_secs_f32() / duration.as_secs_f32().max(0.001))
+        .min(1.0)
 }
 
+/// Shrink and fade of a closing icon: the shared `Gentle` spring played over
+/// the configured close duration, exactly `1.0` at its end.
 pub fn close_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
     started.map_or(0.0, |started| {
-        let time = (now.saturating_duration_since(started).as_secs_f32()
-            / duration.as_secs_f32().max(0.001))
-        .min(1.0);
-        // Smooth cubic ease-out so app-close shrink/fade decelerates naturally.
-        1.0 - (1.0 - time).powi(3)
+        close_shrink_progress(close_time(started, duration, now))
     })
 }
 
-/// A close animation still needs VSYNC frames while in progress, or once more
-/// after a `remove_on_next_frame` request so the slot can be dropped cleanly.
-pub fn close_needs_tick(
-    started: Option<Instant>,
-    duration: Duration,
-    now: Instant,
-    remove_on_next_frame: bool,
-) -> bool {
-    started.is_some() && (remove_on_next_frame || close_progress(started, duration, now) < 1.0)
+/// Collapse of a closing icon's cell: the shared `Fluid` spring, starting on
+/// the same frame as [`close_progress`] so the neighbours flow into the gap.
+pub fn close_layout_progress(started: Option<Instant>, duration: Duration, now: Instant) -> f32 {
+    started.map_or(0.0, |started| {
+        close_reflow_progress(close_time(started, duration, now))
+    })
 }
 
 pub fn last_window_closed(slot: &DockSlot, is_visible: impl Fn(usize) -> bool) -> bool {
     !slot.windows.is_empty() && slot.windows.iter().all(|window| !is_visible(window.hwnd))
 }
 
-/// Keeps windows in the order they were first seen, like the Windows taskbar's
-/// thumbnail list: activating a window raises it in the z-order the snapshots
-/// arrive in, but must not move its preview card. Windows gone from `snapshot`
-/// are dropped; new ones join at the end.
-pub fn update_window_order(order: &mut Vec<usize>, snapshot: &[RunningWindow]) {
-    let alive: HashSet<usize> = snapshot.iter().map(|window| window.hwnd).collect();
-    order.retain(|hwnd| alive.contains(hwnd));
-    let known: HashSet<usize> = order.iter().copied().collect();
-    order.extend(
-        snapshot
-            .iter()
-            .map(|window| window.hwnd)
-            .filter(|hwnd| !known.contains(hwnd)),
-    );
-}
-
-/// Sorts preview cards by [`update_window_order`]; unknown handles go last,
-/// keeping their relative order.
-pub fn sort_by_window_order(items: &mut [PreviewItem], order: &[usize]) {
-    items.sort_by_key(|item| {
-        order
-            .iter()
-            .position(|hwnd| *hwnd == item.hwnd)
-            .unwrap_or(usize::MAX)
-    });
-}
-
 pub fn tracked_window_is_visible(hwnd: usize) -> bool {
     // SAFETY: Windows checks the handle. Minimizing leaves WS_VISIBLE set.
     unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+/// PID half of the liveness check: false once the HWND is destroyed or recycled.
+pub fn tracked_window_is_alive(hwnd: usize, pid: u32) -> bool {
+    let mut owner = 0;
+    // SAFETY: a stale handle only makes the query fail and leaves `owner` zero.
+    unsafe { GetWindowThreadProcessId(hwnd as HWND, &raw mut owner) };
+    owner == pid
+}
+
+/// Prune policy of a tracked window: destroyed or recycled handles leave at once,
+/// a hidden but living one only after it stayed hidden for the whole grace
+/// window, so visibility flicker cannot oscillate the dock.
+pub fn hidden_window_should_leave(
+    alive: bool,
+    visible: bool,
+    hidden_since: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !alive {
+        return true;
+    }
+    !visible
+        && hidden_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= WINDOW_HIDDEN_GRACE)
+}
+
+/// Applies [`hidden_window_should_leave`] to the tracked windows, keeping
+/// `hidden_since` current. Returns whether any window left.
+pub fn prune_hidden_windows(
+    windows: &mut Vec<RunningWindow>,
+    hidden_since: &mut HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> bool {
+    let before = windows.len();
+    windows.retain(|window| {
+        let alive = is_alive(window);
+        let visible = is_visible(window.hwnd);
+        let leave = hidden_window_should_leave(
+            alive,
+            visible,
+            hidden_since.get(&window.hwnd).copied(),
+            now,
+        );
+        if alive && !visible && !leave {
+            hidden_since.entry(window.hwnd).or_insert(now);
+        } else {
+            hidden_since.remove(&window.hwnd);
+        }
+        !leave
+    });
+    windows.len() != before
+}
+
+/// Enumeration omits hidden windows, so a snapshot taken during a flicker must
+/// not drop one that is still inside its grace window.
+pub fn keep_graced_windows(
+    previous: &[RunningWindow],
+    mut stable: Vec<RunningWindow>,
+    hidden_since: &HashMap<usize, Instant>,
+    now: Instant,
+    is_alive: impl Fn(&RunningWindow) -> bool,
+    is_visible: impl Fn(usize) -> bool,
+) -> Vec<RunningWindow> {
+    for (index, old) in previous.iter().enumerate() {
+        if stable
+            .iter()
+            .any(|window| window.hwnd == old.hwnd && window.pid == old.pid)
+            || !is_alive(old)
+        {
+            continue;
+        }
+        let graced = match hidden_since.get(&old.hwnd) {
+            Some(since) => now.saturating_duration_since(*since) < WINDOW_HIDDEN_GRACE,
+            None => !is_visible(old.hwnd),
+        };
+        if graced {
+            stable.insert(index.min(stable.len()), old.clone());
+        }
+    }
+    stable
+}
+
+/// Remembers the group keys of windows that were pruned while still alive.
+pub fn record_recently_closed(
+    recent: &mut Vec<(String, Instant)>,
+    pruned_keys: impl IntoIterator<Item = String>,
+    now: Instant,
+) {
+    recent.retain(|(_, expires)| *expires > now);
+    for key in pruned_keys {
+        recent.retain(|(cached, _)| *cached != key);
+        recent.push((key, now + RECENTLY_CLOSED_TTL));
+    }
+    let excess = recent.len().saturating_sub(RECENTLY_CLOSED_CAPACITY);
+    recent.drain(..excess);
+}
+
+/// A window that returns shortly after its prune takes its place back instead of
+/// replaying the launch motion.
+pub fn restore_recently_closed(
+    previous: &[DockSlot],
+    next: &mut [DockSlot],
+    recent: &[(String, Instant)],
+    now: Instant,
+) {
+    for slot in next {
+        if slot.open_started.is_none()
+            || previous.iter().any(|old| old.key == slot.key)
+            || !recent
+                .iter()
+                .any(|(key, expires)| *key == slot.key && *expires > now)
+        {
+            continue;
+        }
+        slot.open_started = None;
+        slot.indicator_presence = 1.0;
+        slot.indicator_active = if slot.is_foreground { 1.0 } else { 0.0 };
+    }
+}
+
+/// Where an exiting slot goes: before the first slot that followed it and still
+/// exists, so it keeps the cell it occupied when the strip shrinks.
+pub fn exiting_insert_index(previous: &[DockSlot], next: &[DockSlot], old_index: usize) -> usize {
+    previous
+        .iter()
+        .skip(old_index + 1)
+        .find_map(|follower| next.iter().position(|slot| slot.key == follower.key))
+        .unwrap_or(next.len())
 }
 
 pub fn keep_closing_slots(
@@ -2005,7 +2382,7 @@ pub fn keep_closing_slots(
             exiting.alert_badge = 0;
             exiting.badge = 0;
             exiting.close_started = Some(started);
-            next.insert(index.min(next.len()), exiting);
+            next.insert(exiting_insert_index(previous, next, index), exiting);
         }
     }
 }
@@ -2015,24 +2392,74 @@ pub fn pill_height_dips(settings: &DockSettings) -> f32 {
     layout::size_profile(settings).shelf
 }
 
+#[cfg(test)]
 pub fn content_min_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
-    let icons_w = app_strip_width(settings, slot_count);
+    content_min_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn content_min_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[widgets::WidgetDescriptorHandle],
+) -> f32 {
+    content_min_with_widgets_with_profile(
+        settings,
+        slot_count,
+        mon_w_dips,
+        active,
+        layout::size_profile(settings),
+    )
+}
+
+pub(crate) fn content_min_with_widgets_with_profile(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[widgets::WidgetDescriptorHandle],
+    profile: layout::SizeProfile,
+) -> f32 {
+    let icons_w = app_strip_width_with(settings, slot_count, profile);
     pill_width_for_content(layout::content_strip_width_with_edge_pad(
-        shell_section_width(settings),
+        shell_section_width_with(settings, profile),
         icons_w,
-        widgets_section_width(settings, slot_count, mon_w_dips),
+        widgets_section_width_with(settings, slot_count, mon_w_dips, active, profile),
         0.0,
         layout::content_edge_pad(settings),
     ))
 }
 
+#[cfg(test)]
 pub fn resting_pill_width(settings: &DockSettings, slot_count: usize, mon_w_dips: f32) -> f32 {
+    resting_width_with_widgets(
+        settings,
+        slot_count,
+        mon_w_dips,
+        &widgets::active_widgets(settings),
+        layout::size_profile(settings),
+    )
+}
+
+fn resting_width_with_widgets(
+    settings: &DockSettings,
+    slot_count: usize,
+    mon_w_dips: f32,
+    active: &[widgets::WidgetDescriptorHandle],
+    profile: layout::SizeProfile,
+) -> f32 {
     let max_w = (mon_w_dips - 16.0).max(200.0);
     if full_width_active(settings) {
         return max_w;
     }
-    let natural_w = content_min_pill_width(settings, slot_count, mon_w_dips);
-    let floor_w = scroll_min_pill_width(settings).min(natural_w);
+    let natural_w =
+        content_min_with_widgets_with_profile(settings, slot_count, mon_w_dips, active, profile);
+    let floor_w = scroll_min_pill_width_with(profile).min(natural_w);
     let target = settings
         .dock_custom_width_dips
         .map_or(natural_w, |custom| custom.max(floor_w));
@@ -2063,8 +2490,17 @@ pub(crate) fn compute_window_dips_with_animations(
 ) -> (f32, f32) {
     let profile = effective.size_profile(settings);
     let base = profile.cell;
-    let mut resting_w = resting_pill_width(settings, slot_count, mon_w_dips);
-    // WS-1 `effective_width` overrides Auto/Pixels/Percent width modes.
+    // Startup probes may use default metrics before the monitor is resolved.
+    let fallback;
+    let active = if let Some(active) = effective.active_widgets.as_deref() {
+        active
+    } else {
+        fallback = widgets::active_widgets(settings);
+        &fallback
+    };
+    let mut resting_w =
+        resting_width_with_widgets(settings, slot_count, mon_w_dips, active, profile);
+    // `effective_width` overrides Auto/Pixels/Percent width modes.
     if let Some(width) = effective.width_dips {
         resting_w = width.min((mon_w_dips - 16.0).max(200.0));
     } else if !full_width_active(settings)
@@ -2075,6 +2511,10 @@ pub(crate) fn compute_window_dips_with_animations(
         // window below the real resting content.
         resting_w = resting_w.max(live).min((mon_w_dips - 16.0).max(200.0));
     }
+    if !full_width_active(settings) {
+        // Edit mode appends Done to the pill in every width mode.
+        resting_w = (resting_w + effective.edit_reserve_dips).min((mon_w_dips - 16.0).max(200.0));
+    }
     let peak = profile_peak_with_animations(settings, animations);
     let expands = magnification_expands_dock(settings);
     // Fixed-width magnification happens in place (zero slot extras), so it
@@ -2082,7 +2522,10 @@ pub(crate) fn compute_window_dips_with_animations(
     // a hover can never pop scroll chevrons or clip the Tray/Recycle Bin.
     let mag_extra =
         if fisheye_enabled(settings) && !full_width_active(settings) && expands && slot_count > 0 {
-            layout::fisheye_expansion_reserve_dips(base + slot_gap(settings), peak) + 8.0
+            layout::fisheye_expansion_reserve_dips(
+                base + layout::slot_gap_with(settings, profile),
+                peak,
+            ) + 8.0
         } else {
             0.0
         };
@@ -2106,28 +2549,22 @@ pub(crate) fn compute_window_dips_with_animations(
     (width_dips, height_dips)
 }
 
-/// Fisheye extra-scale ceiling above 1.0: never above `DockMetrics.HoverScale - 1.0 = 0.5`.
-pub fn profile_peak(settings: &DockSettings) -> f32 {
-    profile_peak_with_animations(settings, &settings.icon_animations.sanitized())
-}
-
 pub(crate) fn profile_peak_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
 ) -> f32 {
     match animations.magnify_size {
-        Some(percent) => ((percent - 100) as f32 / 100.0).clamp(0.0, MAX_FISHEYE_SCALE - 1.0),
+        // Saturating: a hand-edited i32::MIN must not overflow the subtraction
+        // (a debug panic) before the clamp bounds the result (#653 MAG-003).
+        Some(percent) => {
+            (percent.saturating_sub(100) as f32 / 100.0).clamp(0.0, MAX_FISHEYE_SCALE - 1.0)
+        }
         // The Low / Normal / Strong presets keep their original 1.5x ceiling.
         None => settings
             .fisheye_intensity
             .peak()
             .clamp(0.0, layout::HOVER_SCALE - 1.0),
     }
-}
-
-/// Absolute fisheye peak scale factor (`1.0..=MAX_FISHEYE_SCALE`, e.g. 1.20 / 1.42 / 1.50).
-pub fn profile_max_scale(settings: &DockSettings) -> f32 {
-    (1.0 + profile_peak(settings)).clamp(1.0, MAX_FISHEYE_SCALE)
 }
 
 pub(crate) fn profile_max_scale_with_animations(
@@ -2137,22 +2574,15 @@ pub(crate) fn profile_max_scale_with_animations(
     (1.0 + profile_peak_with_animations(settings, animations)).clamp(1.0, MAX_FISHEYE_SCALE)
 }
 
-/// Computes exact signed physical coordinates for a monitor (supports negative X on left monitors).
-pub fn compute_window_rect(
-    settings: &DockSettings,
-    slot_count: usize,
-    monitor: MonitorInfo,
-) -> (i32, i32, i32, i32) {
-    compute_window_rect_with(settings, slot_count, monitor, &EffectiveMetrics::default())
-}
-
-/// Same as `compute_window_rect` with the runtime-resolved WS-1 width/height/gaps.
+/// Same as `compute_window_rect` with the runtime-resolved width/height/gaps.
 pub fn compute_window_rect_with(
     settings: &DockSettings,
     slot_count: usize,
-    monitor: MonitorInfo,
+    monitor: &MonitorInfo,
     effective: &EffectiveMetrics,
 ) -> (i32, i32, i32, i32) {
+    let area = effective.dock_area(settings, monitor);
+    let monitor = area.as_ref();
     let dpi = monitor.dpi_scale;
     let mon_w_dips = monitor.width() as f32 / dpi;
     let (width_dips, height_dips) =
@@ -2162,9 +2592,9 @@ pub fn compute_window_rect_with(
     let monitor_left = monitor.left;
     let monitor_width = monitor.width();
     // `DockMetrics.SideInset` for side docks; bottom gap is baked into the window's
-    // internal `bottom_inset_dips()` so the HWND stays flush with `monitor.bottom` (never
+    // internal `bottom_inset_dips()` so the HWND stays flush with the dock area (never
     // doubling `VERTICAL_EDGE_GAP` and never clipping the bottom Clear Crystal shadow).
-    let margin_px = (12.0 * dpi).round() as i32;
+    let margin_px = (SIDE_DOCK_MARGIN_DIPS * dpi).round() as i32;
     let edge = effective_edge(settings);
     if layout::is_vertical(edge) {
         // Side docks: the strip length runs along Y, thickness along X. Height is content
@@ -2173,16 +2603,15 @@ pub fn compute_window_rect_with(
         let natural_side_h = effective.live_rest_content_dips.unwrap_or_else(|| {
             layout::side_dock_height_dips(
                 slot_count + 3,
-                side_profile.cell + slot_gap(settings),
+                side_profile.cell + layout::slot_gap_with(settings, side_profile),
                 22.0,
                 settings.show_desktop_button,
                 monitor.height() as f32 / dpi - 24.0,
             )
         });
         let available_side_h = (monitor.height() as f32 / dpi - 24.0).max(1.0);
-        let side_h = settings
-            .dock_custom_width_dips
-            .unwrap_or(natural_side_h)
+        let side_h = (settings.dock_custom_width_dips.unwrap_or(natural_side_h)
+            + effective.edit_reserve_dips)
             .clamp(
                 (layout::MIN_CELL_SIZE_DIPS * 2.0).min(available_side_h),
                 available_side_h,
@@ -2222,10 +2651,12 @@ pub fn compute_window_rect_with(
         let y = available_top + (available_height - height) / 2;
         return (x, y, w, height);
     }
-    let rect = layout::window_rect_for_edge(
+    let horizontal_ratio = settings.display_dock_horizontal_ratio(monitor.settings_id());
+    let rect = layout::window_rect_for_edge_with_ratio(
         edge,
         monitor,
         settings.position,
+        horizontal_ratio,
         width_dips,
         height_dips,
         margin_px,
@@ -2238,52 +2669,725 @@ pub fn compute_window_rect_with(
     }
 }
 
-/// Persisted `settings.extra` toggle (`1` = on, `0` = off). The default keeps
-/// the WS-10 picker available.
-pub fn extra_flag(settings: &DockSettings, key: &str, default: bool) -> bool {
-    settings
-        .extra
-        .get(key)
-        .and_then(|value| value.as_i64())
-        .map(|value| value != 0)
-        .unwrap_or(default)
+/// Posted to the dock when assistive technology invokes an element; `wparam`
+/// is the element's stable token.
+pub(crate) const WM_APP_DOCK_ACCESSIBLE_INVOKE: u32 = WM_APP + 0x0C;
+
+/// Client-pixel rectangle `(left, top, width, height)`.
+type ClientRect = (i32, i32, i32, i32);
+
+/// What an accessible dock element activates. The pool key stored next to it
+/// is re-verified against live dock state when an invocation is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DockAccessibleKind {
+    Slot,
+    Shell(ShellButton),
+    Stack,
+    Widget,
+    TrayPin,
+    TrayButton,
+    RecycleBin,
 }
 
-/// Native commands use small ids (`1`, `2`, ...) that collide with dock rows;
-/// remap them before adding them to our context menu and keep the original id
-/// for `menu::invoke_native_app_command`.
-pub fn remap_native_app_menu_entries(entries: Vec<MenuEntry>) -> (Vec<(u32, u32)>, Vec<MenuEntry>) {
-    let mut commands = Vec::new();
-    let mut items = Vec::new();
-    for (offset, entry) in entries.into_iter().enumerate() {
-        let remapped = NATIVE_APP_MENU_ID_BASE + offset as u32;
-        match entry {
-            MenuEntry::Item {
-                id,
-                icon,
-                image,
-                label,
-                shortcut,
-                destructive,
-                checked,
-                flush,
-            } => {
-                commands.push((remapped, id));
-                items.push(MenuEntry::Item {
-                    id: remapped,
-                    icon,
-                    image,
-                    label,
-                    shortcut,
-                    destructive,
-                    checked,
-                    flush,
-                });
+#[derive(Debug)]
+struct AccessibleItem {
+    token: usize,
+    key: String,
+    kind: DockAccessibleKind,
+    name: String,
+    rect: ClientRect,
+    hwnd: usize,
+    wanted: bool,
+    visible: bool,
+}
+
+impl AccessibleItem {
+    fn create(
+        owner: HWND,
+        token: usize,
+        key: &str,
+        kind: DockAccessibleKind,
+        name: &str,
+        rect: ClientRect,
+    ) -> Option<Self> {
+        let class = wide("BUTTON");
+        let text = wide(name);
+        // Child creation notifies the dock synchronously; the guard keeps the
+        // dock's window procedure from re-entering while its state is borrowed.
+        let guard = DockWndProcGuard::try_enter(owner as usize);
+        // SAFETY: standard child-window creation under this thread's dock
+        // window; both strings are NUL-terminated and outlive the call.
+        let child = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                text.as_ptr(),
+                WS_CHILD,
+                rect.0,
+                rect.1,
+                rect.2,
+                rect.3,
+                owner,
+                token as _,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            )
+        };
+        drop(guard);
+        if child.is_null() {
+            return None;
+        }
+        // SAFETY: `child` is a live child of this thread's dock window.
+        if unsafe { SetWindowSubclass(child, Some(element_proc), 1, token) } == 0 {
+            destroy_child(owner, child);
+            return None;
+        }
+        Some(Self {
+            token,
+            key: key.to_owned(),
+            kind,
+            name: name.to_owned(),
+            rect,
+            hwnd: child as usize,
+            wanted: true,
+            visible: false,
+        })
+    }
+
+    fn update(&mut self, kind: DockAccessibleKind, name: &str, rect: ClientRect) {
+        self.kind = kind;
+        if self.name != name {
+            self.name.clear();
+            self.name.push_str(name);
+            let text = wide(name);
+            // SAFETY: `self.hwnd` is a live child of this thread's dock window
+            // and `text` is NUL-terminated for the duration of the call.
+            unsafe {
+                SetWindowTextW(self.hwnd as HWND, text.as_ptr());
             }
-            other => items.push(other),
+        }
+        if self.rect != rect {
+            self.rect = rect;
+            // SAFETY: `self.hwnd` is a live child of this thread's dock window.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd as HWND,
+                    std::ptr::null_mut(),
+                    rect.0,
+                    rect.1,
+                    rect.2,
+                    rect.3,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
         }
     }
-    (commands, items)
+
+    fn apply_visible(&mut self, shown: bool) {
+        let visible = shown && self.wanted;
+        if visible == self.visible {
+            return;
+        }
+        self.visible = visible;
+        // SAFETY: `self.hwnd` is a live child of this thread's dock window;
+        // `SW_SHOWNA` never activates the no-activate dock.
+        unsafe {
+            ShowWindow(self.hwnd as HWND, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+}
+
+fn destroy_child(owner: HWND, child: HWND) {
+    // Child destruction notifies the dock synchronously; see `AccessibleItem::create`.
+    let guard = DockWndProcGuard::try_enter(owner as usize);
+    // SAFETY: `child` belongs to this thread and is no longer referenced.
+    unsafe {
+        DestroyWindow(child);
+    }
+    drop(guard);
+}
+
+/// Stable cache key of a localized dock control name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum LocaleNameKey {
+    Widget(String),
+    TrayButton,
+    RecycleBin,
+}
+
+/// Bounded pool of child BUTTON windows mirroring the dock's visible content
+/// surfaces: app slots, folder stacks, widget chips, shell buttons, the
+/// background-apps group (pinned icons and overflow button) and the Recycle
+/// Bin. Elements are reused by stable identity key, never by position, and
+/// only touched when a value changed. Items that leave the visible set are
+/// destroyed, so the pool never exceeds the number of elements the dock can
+/// show at once.
+#[derive(Debug, Default)]
+pub(crate) struct DockAccessibleElements {
+    pool: ElementPool,
+    /// Localized names of the fixed controls and built-in widget chips, each
+    /// with the language it was resolved for. Keys come from the dock's visual
+    /// set, so the map stays bounded; a language switch replaces entries, and
+    /// an unchanged element costs one hash lookup per painted frame but no
+    /// registry call and no allocation.
+    locale_names: HashMap<LocaleNameKey, (&'static str, String)>,
+    /// Widget ids the locale cache was last synced with. A rebuilt widget
+    /// strip drops cached widget names so removed chips cannot keep entries.
+    widget_ids: Vec<String>,
+}
+
+/// The pooled child windows plus the identity index that finds them. The index
+/// is the pool's only derived state: it gains one entry when an element is
+/// created and is rebuilt when elements are destroyed, so every entry always
+/// names a live item.
+#[derive(Debug, Default)]
+struct ElementPool {
+    items: Vec<AccessibleItem>,
+    /// `items` position per `(kind, key)` identity. A steady frame is one hash
+    /// lookup per element instead of a scan across the whole pool.
+    by_kind: HashMap<DockAccessibleKind, HashMap<String, usize>>,
+    last_token: usize,
+}
+
+impl ElementPool {
+    fn begin(&mut self) {
+        for item in &mut self.items {
+            item.wanted = false;
+        }
+    }
+
+    fn want(
+        &mut self,
+        owner: HWND,
+        key: &str,
+        kind: DockAccessibleKind,
+        name: &str,
+        rect: ClientRect,
+    ) {
+        let indexed = self
+            .by_kind
+            .get(&kind)
+            .and_then(|keys| keys.get(key))
+            .copied()
+            .filter(|&index| {
+                self.items
+                    .get(index)
+                    .is_some_and(|item| item.kind == kind && item.key == key)
+            });
+        let index = if let Some(index) = indexed {
+            index
+        } else {
+            // A miss is either a new element or (defensively) a stale
+            // index; the scan settles both and repairs the index.
+            let Some(index) = self
+                .items
+                .iter()
+                .position(|item| item.kind == kind && item.key == key)
+            else {
+                self.last_token += 1;
+                if let Some(item) =
+                    AccessibleItem::create(owner, self.last_token, key, kind, name, rect)
+                {
+                    self.by_kind
+                        .entry(kind)
+                        .or_default()
+                        .insert(key.to_owned(), self.items.len());
+                    self.items.push(item);
+                }
+                return;
+            };
+            self.by_kind
+                .entry(kind)
+                .or_default()
+                .insert(key.to_owned(), index);
+            index
+        };
+        let item = &mut self.items[index];
+        item.wanted = true;
+        item.update(kind, name, rect);
+    }
+
+    fn finish(&mut self, owner: HWND, shown: bool) {
+        let before = self.items.len();
+        self.items.retain_mut(|item| {
+            if !item.wanted {
+                destroy_child(owner, item.hwnd as HWND);
+                return false;
+            }
+            item.apply_visible(shown);
+            true
+        });
+        if self.items.len() != before {
+            self.reindex();
+        }
+    }
+
+    /// Rebuilds the identity index after removals shifted item positions.
+    fn reindex(&mut self) {
+        self.by_kind.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            self.by_kind
+                .entry(item.kind)
+                .or_default()
+                .entry(item.key.clone())
+                .or_insert(index);
+        }
+    }
+
+    /// Destroys every child window (pool teardown).
+    fn clear(&mut self, owner: HWND) {
+        for item in self.items.drain(..) {
+            destroy_child(owner, item.hwnd as HWND);
+        }
+        self.by_kind.clear();
+    }
+}
+
+impl DockAccessibleElements {
+    fn begin(&mut self) {
+        self.pool.begin();
+    }
+
+    fn want(
+        &mut self,
+        owner: HWND,
+        key: &str,
+        kind: DockAccessibleKind,
+        name: &str,
+        rect: ClientRect,
+    ) {
+        self.pool.want(owner, key, kind, name, rect);
+    }
+
+    /// Localized element name resolved through the per-language cache. Custom
+    /// widget names are not cached: a manifest can rename one in place and
+    /// there is no registry revision to key the cache on, so only names that
+    /// are fixed per language are reused.
+    fn want_localized(
+        &mut self,
+        owner: HWND,
+        key: &str,
+        kind: DockAccessibleKind,
+        name_key: LocaleNameKey,
+        language: &'static str,
+        rect: ClientRect,
+    ) {
+        if let LocaleNameKey::Widget(id) = &name_key
+            && crate::widgets::custom_widgets::is_custom(id)
+        {
+            let name = crate::widgets::widget_name(id);
+            self.pool.want(owner, key, kind, &name, rect);
+            return;
+        }
+        let entry = self
+            .locale_names
+            .entry(name_key.clone())
+            .or_insert_with(|| (language, String::new()));
+        if entry.0 != language || entry.1.is_empty() {
+            entry.0 = language;
+            entry.1 = match name_key {
+                LocaleNameKey::Widget(id) => crate::widgets::widget_name(id.as_str()),
+                LocaleNameKey::TrayButton => loc::t(loc::Key::TrayApps).to_owned(),
+                LocaleNameKey::RecycleBin => loc::t(loc::Key::RecycleBin).to_owned(),
+            };
+        }
+        self.pool.want(owner, key, kind, &entry.1, rect);
+    }
+
+    /// Drops cached widget names when the widget strip was rebuilt.
+    fn sync_widget_ids<'a>(&mut self, current: impl Iterator<Item = &'a str> + Clone) {
+        if self
+            .widget_ids
+            .iter()
+            .map(String::as_str)
+            .eq(current.clone())
+        {
+            return;
+        }
+        self.widget_ids.clear();
+        self.widget_ids.extend(current.map(str::to_owned));
+        self.locale_names
+            .retain(|key, _| !matches!(key, LocaleNameKey::Widget(_)));
+    }
+
+    fn finish(&mut self, owner: HWND, shown: bool) {
+        self.pool.finish(owner, shown);
+    }
+
+    /// Whether `hwnd` is one of the pooled child windows.
+    pub(crate) fn owns_window(&self, hwnd: usize) -> bool {
+        self.pool.items.iter().any(|item| item.hwnd == hwnd)
+    }
+
+    /// Kind and stable key of a pending invocation, only while its element is
+    /// on screen. Tokens are never reused, so a queued click cannot cross to a
+    /// recycled element.
+    pub(crate) fn target(&self, token: usize) -> Option<(DockAccessibleKind, String)> {
+        self.pool
+            .items
+            .iter()
+            .find(|item| item.token == token && item.visible)
+            .map(|item| (item.kind, item.key.clone()))
+    }
+
+    /// Element a keyboard focus token names. Tray tokens distinguish the
+    /// overflow button and each pinned icon from the content strip's single
+    /// background-apps group token, while the pool stores one element per
+    /// painted surface.
+    fn item_for_focus_token(&self, key: &str) -> Option<&AccessibleItem> {
+        if let Some(item) = self
+            .pool
+            .items
+            .iter()
+            .find(|item| item.key == key && item.visible)
+        {
+            return Some(item);
+        }
+        if key == layout::TRAY_GROUP_TOKEN {
+            return self
+                .pool
+                .items
+                .iter()
+                .find(|item| item.kind == DockAccessibleKind::TrayButton && item.visible);
+        }
+        let pin = key.strip_prefix("tray-pin:")?;
+        self.pool.items.iter().find(|item| {
+            item.kind == DockAccessibleKind::TrayPin && item.key == pin && item.visible
+        })
+    }
+
+    /// Raises `EVENT_OBJECT_FOCUS` for the element keyed by `key` when it is on
+    /// screen. The dock keeps the real keyboard focus.
+    pub(crate) fn announce_focus(&self, owner: HWND, key: &str) {
+        if owner.is_null() {
+            return;
+        }
+        let Some(item) = self.item_for_focus_token(key) else {
+            return;
+        };
+        // SAFETY: looks up a child of this thread's dock window by control id
+        // and raises a notification for it; neither call retains pointers.
+        unsafe {
+            let child = GetDlgItem(owner, item.token as i32);
+            if !child.is_null() {
+                NotifyWinEvent(EVENT_OBJECT_FOCUS, child, OBJID_CLIENT, 0);
+            }
+        }
+    }
+
+    /// Destroys every child window (dock teardown).
+    pub(crate) fn clear(&mut self, owner: HWND) {
+        self.pool.clear(owner);
+    }
+}
+
+fn shell_accessible_key(kind: ShellButton) -> &'static str {
+    match kind {
+        ShellButton::Start => "shell:start",
+        ShellButton::Search => "shell:search",
+        ShellButton::TaskView => "shell:task-view",
+    }
+}
+
+/// Dock-local DIPs to client pixels, rounded exactly like the painted geometry.
+fn client_px_rect(rect: DipRect, dpi: f32) -> ClientRect {
+    let left = (rect.0 * dpi).round() as i32;
+    let top = (rect.1 * dpi).round() as i32;
+    let right = (rect.2 * dpi).round() as i32;
+    let bottom = (rect.3 * dpi).round() as i32;
+    (left, top, (right - left).max(1), (bottom - top).max(1))
+}
+
+impl DockState {
+    /// The dock's visible geometry is settled: no auto-hide slide, drag,
+    /// reflow or edit-mode transform moves the painted cells away from the
+    /// accessible bounds. Shared by the pool sync and invocation handling.
+    pub(crate) fn accessible_shown(&self) -> bool {
+        !self.target_hidden
+            && self.hide_motion.value <= 0.001
+            && !self.hide_native
+            && !self.any_drag_active()
+            && self.landing.is_none()
+            && self.scroll_pan.is_none()
+            && !self.reflow_in_motion()
+            && !self.edit.active()
+    }
+
+    /// Mirrors the visible app slots, folder stacks, widget chips, the
+    /// background-apps group and the Recycle Bin into child BUTTON windows.
+    /// Called once per painted frame after the final placed cells, so
+    /// accessible bounds come from the same cells that painting uses and hit
+    /// testing resolves its own spans from.
+    pub(crate) fn sync_accessible(&self, frame: &FrameGeometry, cells: &[layout::PlacedCell]) {
+        let hwnd = self.hwnd as HWND;
+        if hwnd.is_null() {
+            return;
+        }
+        let shown = self.accessible_shown();
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let sm = frame.scroll;
+        let pill = frame.rect();
+        let (cross_start, cross_end) = axis.cross_span(pill);
+        let base = self.size_profile().cell;
+        let dpi = self.dpi;
+        let language = loc::language();
+        // Shell centers run layout methods on the whole dock, so resolve them
+        // before the pool borrow.
+        let mut shells = [None; ShellButton::ALL.len()];
+        for kind in ShellButton::ALL {
+            if is_shell_button_visible(&self.settings, kind) {
+                shells[kind.index()] = Some(self.shell_center_in_cells(kind, &sm, cells));
+            }
+        }
+        // The background-apps group is one laid-out cell holding the pinned
+        // icons and the overflow button; each is a separate accessible target.
+        let tray = self
+            .settings
+            .show_tray_button
+            .then(|| self.tray_button_rect_in(cells, pill))
+            .flatten();
+        let pill_span = axis.main_span(pill);
+        let mut pool = self.accessible.borrow_mut();
+        pool.sync_widget_ids(self.widget_visuals.iter().map(|widget| widget.id.as_str()));
+        pool.begin();
+        for cell in cells {
+            let (start, end) = axis.main_span(cell.rect);
+            match cell.item {
+                layout::ContentItem::App(index) => {
+                    let Some(slot) = self.slots.get(index) else {
+                        continue;
+                    };
+                    if slot.is_exiting() {
+                        continue;
+                    }
+                    let start = (start + slot.slide_x).max(sm.vp_left);
+                    let end = (end + slot.slide_x).min(sm.vp_right);
+                    if end - start <= 0.5 {
+                        continue;
+                    }
+                    let name = if slot.label.trim().is_empty() {
+                        Cow::Owned(exe_display_name(&slot.launch_path, &slot.key))
+                    } else {
+                        Cow::Borrowed(slot.label.as_str())
+                    };
+                    // Same artwork band the pointer must hit.
+                    let (band_start, band_end) = self.app_icon_hit_band(slot, pill);
+                    let rect =
+                        axis.phys_rect(pill_span, axis.rect(start, band_start, end, band_end));
+                    pool.want(
+                        hwnd,
+                        &slot.key,
+                        DockAccessibleKind::Slot,
+                        &name,
+                        client_px_rect(rect, dpi),
+                    );
+                }
+                layout::ContentItem::Stack(index) => {
+                    let Some(stack) = self.stack_visuals.get(index) else {
+                        continue;
+                    };
+                    let start = (start + stack.slide_x).max(sm.vp_left);
+                    let end = (end + stack.slide_x).min(sm.vp_right);
+                    if end - start <= 0.5 {
+                        continue;
+                    }
+                    let name = if stack.label.trim().is_empty() {
+                        Path::new(&stack.path)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(&stack.path)
+                    } else {
+                        stack.label.as_str()
+                    };
+                    let (stack_cross_start, stack_cross_end) = axis.cross_span(cell.rect);
+                    let rect = axis.phys_rect(
+                        pill_span,
+                        axis.rect(start, stack_cross_start, end, stack_cross_end),
+                    );
+                    pool.want(
+                        hwnd,
+                        &stack.order_token,
+                        DockAccessibleKind::Stack,
+                        name,
+                        client_px_rect(rect, dpi),
+                    );
+                }
+                layout::ContentItem::Widget(index) => {
+                    let Some(widget) = self.widget_visuals.get(index) else {
+                        continue;
+                    };
+                    let start = (start + widget.slide_x).max(sm.vp_left);
+                    let end = (end + widget.slide_x).min(sm.vp_right);
+                    if end - start <= 0.5 {
+                        continue;
+                    }
+                    let (widget_cross_start, widget_cross_end) = axis.cross_span(cell.rect);
+                    let rect = axis.phys_rect(
+                        pill_span,
+                        axis.rect(start, widget_cross_start, end, widget_cross_end),
+                    );
+                    let rect = client_px_rect(rect, dpi);
+                    // While the keyboard is on a button of the chip, the chip is named
+                    // after what Enter does now.
+                    if let Some(button) = self.focused_button(&widget.id) {
+                        let name = self.widget_runtime.build_hover_tooltip(
+                            &widget.id,
+                            Some(button),
+                            &self.settings,
+                        );
+                        pool.want(
+                            hwnd,
+                            &widget.order_token,
+                            DockAccessibleKind::Widget,
+                            &name,
+                            rect,
+                        );
+                        continue;
+                    }
+                    pool.want_localized(
+                        hwnd,
+                        &widget.order_token,
+                        DockAccessibleKind::Widget,
+                        LocaleNameKey::Widget(widget.id.clone()),
+                        language,
+                        rect,
+                    );
+                }
+                layout::ContentItem::Start | layout::ContentItem::Tray => {}
+            }
+        }
+        for kind in ShellButton::ALL {
+            let Some(center) = shells[kind.index()] else {
+                continue;
+            };
+            let start = (center - base * 0.5).max(sm.vp_left);
+            let end = (center + base * 0.5).min(sm.vp_right);
+            if end - start <= 0.5 {
+                continue;
+            }
+            // Full pill cross span, exactly like `hit_shell_button`.
+            let rect = axis.phys_rect(pill_span, axis.rect(start, cross_start, end, cross_end));
+            pool.want(
+                hwnd,
+                shell_accessible_key(kind),
+                DockAccessibleKind::Shell(kind),
+                &kind.label(),
+                client_px_rect(rect, dpi),
+            );
+        }
+        if let Some(tray) = tray {
+            let (start, end) = axis.main_span(tray);
+            let start = start.max(sm.vp_left);
+            let end = end.min(sm.vp_right);
+            if end - start > 0.5 {
+                let (button_cross_start, button_cross_end) = axis.cross_span(tray);
+                pool.want_localized(
+                    hwnd,
+                    "tray-overflow",
+                    DockAccessibleKind::TrayButton,
+                    LocaleNameKey::TrayButton,
+                    language,
+                    client_px_rect(
+                        axis.phys_rect(
+                            pill_span,
+                            axis.rect(start, button_cross_start, end, button_cross_end),
+                        ),
+                        dpi,
+                    ),
+                );
+            }
+            let pin_cell = tray_pin_cell(base);
+            let gap = self.widget_gap();
+            let count = self.tray_pin_visuals.len();
+            for index in 0..count {
+                let Some(pin_key) = self.active_tray_pins.get(index) else {
+                    break;
+                };
+                let pin_rect = tray_pin_rect_for_axis(axis, tray, pin_cell, gap, count, index);
+                let (start, end) = axis.main_span(pin_rect);
+                let start = start.max(sm.vp_left);
+                let end = end.min(sm.vp_right);
+                if end - start <= 0.5 {
+                    continue;
+                }
+                let (pin_cross_start, pin_cross_end) = axis.cross_span(pin_rect);
+                let label = self
+                    .tray_pin_visuals
+                    .get(index)
+                    .map(|pin| pin.label.as_str())
+                    .filter(|label| !label.trim().is_empty())
+                    .map_or_else(|| Cow::Owned(tray::friendly_name(pin_key)), Cow::Borrowed);
+                pool.want(
+                    hwnd,
+                    pin_key,
+                    DockAccessibleKind::TrayPin,
+                    &label,
+                    client_px_rect(
+                        axis.phys_rect(
+                            pill_span,
+                            axis.rect(start, pin_cross_start, end, pin_cross_end),
+                        ),
+                        dpi,
+                    ),
+                );
+            }
+        }
+        if self.settings.show_recycle_bin {
+            let inset = layout::cell_inset_dips(cross_end - cross_start);
+            let right = sm.right_anchor_x;
+            let rect = axis.rect(right - base, cross_start + inset, right, cross_end - inset);
+            let (start, end) = axis.main_span(rect);
+            let start = start.max(sm.vp_left);
+            let end = end.min(sm.vp_right);
+            if end - start > 0.5 {
+                let (bin_cross_start, bin_cross_end) = axis.cross_span(rect);
+                pool.want_localized(
+                    hwnd,
+                    "bin",
+                    DockAccessibleKind::RecycleBin,
+                    LocaleNameKey::RecycleBin,
+                    language,
+                    client_px_rect(
+                        axis.phys_rect(
+                            pill_span,
+                            axis.rect(start, bin_cross_start, end, bin_cross_end),
+                        ),
+                        dpi,
+                    ),
+                );
+            }
+        }
+        pool.finish(hwnd, shown);
+    }
+}
+
+/// Child BUTTON procedure: paints nothing, is transparent to the pointer and
+/// forwards its default action to the dock as a token-based invocation.
+unsafe extern "system" fn element_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _subclass_id: usize,
+    token: usize,
+) -> LRESULT {
+    // SAFETY: called by the system for a live child window of the dock.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                ValidateRect(hwnd, std::ptr::null());
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            BM_CLICK => {
+                PostMessageW(GetParent(hwnd), WM_APP_DOCK_ACCESSIBLE_INVOKE, token, 0);
+                0
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
 }
 
 #[cfg(test)]

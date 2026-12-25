@@ -277,6 +277,48 @@ fn avatar_url(repo: &RepoRef) -> Option<String> {
     url.starts_with("https://").then(|| url.to_owned())
 }
 
+/// Edge of the decoded owner picture, in pixels.
+const AVATAR_PX: u32 = 112;
+
+/// Downloads the owner picture and cuts it to an anti-aliased circle.
+fn fetch_avatar(url: &str) -> Option<std::sync::Arc<(u32, u32, Vec<u8>)>> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let mut cfg = opentaskbar_platform::http::HttpCfg::new(HTTP_USER_AGENT);
+    cfg.port = HTTPS_PORT;
+    cfg.follow_redirects = true;
+    cfg.max_response_bytes = Some(2 * 1024 * 1024);
+    let mut bytes = Vec::new();
+    let (status, _) =
+        opentaskbar_platform::http::request_with_meta(&cfg, host, path, "GET", false, |chunk| {
+            bytes.extend_from_slice(chunk);
+            true
+        })?;
+    if !(200..=299).contains(&status) {
+        return None;
+    }
+    let img = image::load_from_memory(&bytes).ok()?;
+    let mut img = image::imageops::resize(
+        &img.to_rgba8(),
+        AVATAR_PX,
+        AVATAR_PX,
+        image::imageops::FilterType::Triangle,
+    );
+    circle_mask(&mut img);
+    Some(crate::artwork::rgba_to_premultiplied_bgra(img))
+}
+
+/// Clears everything outside the inscribed circle, with a one-pixel soft edge.
+fn circle_mask(img: &mut image::RgbaImage) {
+    let r = img.width().min(img.height()) as f32 / 2.0;
+    let (cx, cy) = (img.width() as f32 / 2.0, img.height() as f32 / 2.0);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+        let cover = (r - d + 0.5).clamp(0.0, 1.0);
+        px.0[3] = (f32::from(px.0[3]) * cover).round() as u8;
+    }
+}
+
 /// Downloads the pictures not tried yet this session.
 fn fetch_missing_avatars(repos: &[RepoRef]) {
     for repo in repos {
@@ -284,7 +326,7 @@ fn fetch_missing_avatars(repos: &[RepoRef]) {
         if avatars().lock().is_ok_and(|map| map.contains_key(&key)) {
             continue;
         }
-        let avatar = avatar_url(repo).and_then(|url| super::yt_studio::fetch_avatar(&url));
+        let avatar = avatar_url(repo).and_then(|url| fetch_avatar(&url));
         if let Ok(mut map) = avatars().lock() {
             map.insert(key, avatar);
         }

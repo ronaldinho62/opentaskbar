@@ -1,6 +1,4 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::wireless_battery::vendors::*;
 
@@ -65,8 +63,7 @@ pub fn is_charging_cap(cap: &BatteryValueCap) -> bool {
 // -- Logitech HID++ ---------------------------------------------------------
 
 #[repr(C)]
-#[derive(Default)]
-
+#[derive(Clone, Copy, Default)]
 pub struct XInputGamepad {
     pub(crate) buttons: u16,
     pub(crate) left_trigger: u8,
@@ -106,57 +103,7 @@ pub fn get_proc(module: Handle, name: &str) -> Option<*const c_void> {
 }
 
 pub fn probe_xinput(cancel: &AtomicBool) -> Vec<WirelessReading> {
-    // LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800): bare system DLL names only, so a
-    // planted xinput*.dll beside the exe can never be picked up instead.
-    let mut module =
-        unsafe { LoadLibraryExW(wide("xinput1_4.dll").as_ptr(), std::ptr::null_mut(), 0x800) };
-    if invalid(module) {
-        module =
-            unsafe { LoadLibraryExW(wide("xinput1_3.dll").as_ptr(), std::ptr::null_mut(), 0x800) };
-    }
-    if invalid(module) {
-        return Vec::new();
-    }
-    let (Some(state_proc), Some(battery_proc)) = (
-        get_proc(module, "XInputGetState"),
-        get_proc(module, "XInputGetBatteryInformation"),
-    ) else {
-        unsafe { FreeLibrary(module) };
-        return Vec::new();
-    };
-    let get_state: XInputGetStateFn = unsafe { std::mem::transmute_copy(&state_proc) };
-    let get_battery: XInputGetBatteryFn = unsafe { std::mem::transmute_copy(&battery_proc) };
-    let mut result = Vec::new();
-    for slot in 0..4u32 {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let mut state = XInputState::default();
-        if unsafe { get_state(slot, &mut state) } != 0 {
-            continue;
-        }
-        let mut info = XInputBatteryInformation::default();
-        if unsafe { get_battery(slot, 0, &mut info) } != 0 {
-            continue;
-        }
-        // 0x02 = alkaline, 0x03 = NiMH; kablü (0x01) ve bilinmeyen (0xFF) atlanır.
-        if !matches!(info.battery_type, 0x02 | 0x03) {
-            continue;
-        }
-        let Some(level) = xinput_level_01(info.battery_level) else {
-            continue;
-        };
-        result.push(reading(
-            format!("xinput:slot:{slot}"),
-            format!("Xbox Wireless Controller ({})", slot + 1),
-            level,
-            true,
-            false,
-            BatterySource::XInput,
-        ));
-    }
-    unsafe { FreeLibrary(module) };
-    result
+    probe_xinput_wgi(cancel)
 }
 
 // ---------------------------------------------------------------------------
@@ -202,12 +149,6 @@ pub fn reg_query_raw(key: Handle, name: &str, buffer: &mut [u8]) -> Option<(u32,
         )
     };
     (status == 0).then_some((kind, (size as usize).min(buffer.len())))
-}
-
-pub fn reg_dword(key: Handle, name: &str) -> Option<u32> {
-    let mut buf = [0u8; 4];
-    let (kind, size) = reg_query_raw(key, name, &mut buf)?;
-    (kind == REG_DWORD && size == 4).then(|| u32::from_le_bytes(buf))
 }
 
 pub fn reg_string(key: Handle, name: &str) -> Option<String> {
@@ -294,8 +235,35 @@ pub fn bt_id_from_instance(instance: &str) -> Option<String> {
     bt_address_from_instance(instance).map(bt_physical_id)
 }
 
-/// Extracts the 48-bit Bluetooth address embedded in a PnP instance id
-/// (`BTHLE\DEV_A0B1C2D3E4F5\...`, `BTHENUM\{...}_LOCALMFG&005D\7&..&0&A0B1C2D3E4F5_C00000000`).
+/// Parses a 48-bit Bluetooth address formatted as 12 hex digits (`AABBCCDDEEFF`) or
+/// colon/hyphen-separated octets (`AA:BB:CC:DD:EE:FF` / `AA-BB-CC-DD-EE-FF`).
+pub fn parse_bt_address_str(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.len() == 12 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return u64::from_str_radix(trimmed, 16).ok().filter(|&a| a != 0);
+    }
+    if trimmed.len() == 17 {
+        let sep = trimmed.as_bytes()[2];
+        if matches!(sep, b':' | b'-') {
+            let mut hex = String::with_capacity(12);
+            for (idx, part) in trimmed.split(sep as char).enumerate() {
+                if idx >= 6 || part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                hex.push_str(part);
+            }
+            if hex.len() == 12 {
+                return u64::from_str_radix(&hex, 16).ok().filter(|&a| a != 0);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the 48-bit Bluetooth address embedded in a PnP instance id or AEP id
+/// (`BTHLE\DEV_A0B1C2D3E4F5\...`, `BTHENUM\{...}_LOCALMFG&005D\7&..&0&A0B1C2D3E4F5_C00000000`,
+/// `BTHLEDEVICE\{0000180F-...}_DEV_VID&0236A7_PID&A856_REV&0001_A0B1C2D3E4F5\8&...`,
+/// `BluetoothLE#BluetoothLE001122334455-a0:b1:c2:d3:e4:f5`).
 pub fn bt_address_from_instance(instance: &str) -> Option<u64> {
     let upper = instance.to_ascii_uppercase();
     let parse12 = |text: &str| -> Option<u64> {
@@ -313,9 +281,66 @@ pub fn bt_address_from_instance(instance: &str) -> Option<u64> {
     {
         return Some(address);
     }
+    // Association Endpoint ids embed `<local>-<remote_mac>` after `#`.
+    if (upper.starts_with("BLUETOOTH#") || upper.starts_with("BLUETOOTHLE#"))
+        && let Some((_, after_dash)) = upper.rsplit_once('-')
+        && let Some(address) = parse_bt_address_str(after_dash)
+    {
+        return Some(address);
+    }
     let last = upper.rsplit('\\').next()?;
     let tail = last.rsplit('&').next()?;
-    parse12(tail.split('_').next()?)
+    if let Some(address) = parse12(tail.split('_').next()?) {
+        return Some(address);
+    }
+    // BLE service / HID child nodes carry the remote MAC as an underscore-delimited 12-hex
+    // token in the middle segment, strictly after any service GUID brace `}`.
+    if let Some(middle) = upper.split('\\').nth(1) {
+        let after_guid = middle.rsplit_once('}').map_or(middle, |(_, rest)| rest);
+        for token in after_guid.rsplit('_') {
+            if token.len() == 12
+                && let Some(address) = parse12(token)
+            {
+                return Some(address);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts `(vid, pid)` from a PnP instance id when standard `VID_xxxx&PID_yyyy` or
+/// BLE PnP `VID&02xxxx_PID&yyyy` tokens are present.
+pub fn parse_vid_pid_from_instance(instance: &str) -> Option<(u16, u16)> {
+    let upper = instance.to_ascii_uppercase();
+    let parse_hex_tail4 = |after: &str| -> Option<u16> {
+        let hex: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_hexdigit())
+            .collect();
+        if hex.len() < 4 {
+            return None;
+        }
+        u16::from_str_radix(&hex[hex.len() - 4..], 16)
+            .ok()
+            .filter(|&v| v != 0)
+    };
+    let vid = upper
+        .find("VID_")
+        .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        .or_else(|| {
+            upper
+                .find("VID&")
+                .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        })?;
+    let pid = upper
+        .find("PID_")
+        .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        .or_else(|| {
+            upper
+                .find("PID&")
+                .and_then(|i| parse_hex_tail4(&upper[i + 4..]))
+        })?;
+    Some((vid, pid))
 }
 
 /// Bounded wait for a WinRT async operation without blocking indefinitely: polls `Status()`
@@ -373,6 +398,12 @@ impl BatteryReading {
     /// `true` for a verified live, connected sample (not last-known provenance).
     pub(crate) fn is_live(&self) -> bool {
         self.connected && !self.stale
+    }
+
+    /// `true` when a live base station / dock reports a fresh spare battery even if the
+    /// primary headset is switched off.
+    pub(crate) fn has_live_spare(&self) -> bool {
+        !self.stale && self.secondary_level.is_some()
     }
 }
 
@@ -463,8 +494,12 @@ pub fn ws_g_prefer(candidate: &BatteryReading, existing: &BatteryReading) -> boo
     if candidate.connected != existing.connected {
         return candidate.connected;
     }
-    let c_valid = candidate.level >= 0 || candidate.level_override.is_some();
-    let e_valid = existing.level >= 0 || existing.level_override.is_some();
+    let c_valid = candidate.level >= 0
+        || candidate.level_override.is_some()
+        || candidate.secondary_level.is_some();
+    let e_valid = existing.level >= 0
+        || existing.level_override.is_some()
+        || existing.secondary_level.is_some();
     if c_valid != e_valid {
         return c_valid;
     }

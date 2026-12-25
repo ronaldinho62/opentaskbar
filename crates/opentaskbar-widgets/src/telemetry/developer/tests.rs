@@ -168,6 +168,26 @@ fn calendar(days: &Value, total: u64) -> Value {
 }
 
 #[test]
+fn github_streak_ends_today_or_yesterday_and_stops_at_a_gap() {
+    let today = parse_day("2026-12-06").unwrap();
+    for (now, yesterday, expected) in [(1, 2, 3), (0, 2, 2), (0, 0, 0), (3, 0, 1)] {
+        let data = calendar(
+            &json!([
+                {"date":"2026-12-02", "contributionCount":5},
+                {"date":"2026-12-04", "contributionCount":1},
+                {"date":"2026-12-05", "contributionCount":yesterday},
+                {"date":"2026-12-06", "contributionCount":now}
+            ]),
+            20,
+        );
+        let DeveloperData::GitHubActivity { streak, .. } = activity(&data, today).unwrap() else {
+            panic!()
+        };
+        assert_eq!(streak, expected);
+    }
+}
+
+#[test]
 fn github_activity_computes_periods_streak_and_heatmap_grids() {
     let today = parse_day("2026-12-06").unwrap();
     let data = calendar(
@@ -191,6 +211,8 @@ fn github_activity_computes_periods_streak_and_heatmap_grids() {
         streak,
         dock_cells,
         flyout_cells,
+        island_cells,
+        island_start_day,
         ..
     } = activity(&data, today).unwrap()
     else {
@@ -199,6 +221,14 @@ fn github_activity_computes_periods_streak_and_heatmap_grids() {
     assert_eq!((count, week, month, year, streak), (0, 14, 123, 345, 2));
     assert_eq!(flyout_cells.len(), HEATMAP_FLYOUT_DAYS);
     assert_eq!(dock_cells.len(), HEATMAP_DOCK_DAYS);
+    // The island card's longer window ends on the same days, explicit levels included.
+    assert_eq!(island_cells.len(), HEATMAP_ISLAND_DAYS);
+    assert_eq!(
+        island_cells[HEATMAP_ISLAND_DAYS - HEATMAP_FLYOUT_DAYS..],
+        flyout_cells[..]
+    );
+    assert_eq!(island_cells[HEATMAP_ISLAND_DAYS - 3..], [1, 3, 0]);
+    assert_eq!(island_start_day, today - (HEATMAP_ISLAND_DAYS as i64 - 1));
     // Last 3 days: Dec 4 (level 1), Dec 5 (level 3), Dec 6 (level 0).
     assert_eq!(dock_cells[27], 1);
     assert_eq!(dock_cells[28], 3);

@@ -4,7 +4,7 @@
 > Audit "hangi senaryoları test etmeliyiz?" sorusunu cevaplar; bu döküman "Windows gerçekte nasıl çalışıyor ve
 > Rust uygulaması hangi mekanizmalara dayanıyor?" sorusunu cevaplar.
 >
-> Uygulama Rust-only'dır: kök workspace `Cargo.toml` + `crates/{opentaskbar-core,opentaskbar-shell,opentaskbar-app}`.
+> Uygulama Rust-only'dır: kök workspace `Cargo.toml` + `crates/{opentaskbar-core,opentaskbar-design,opentaskbar-shell,opentaskbar-settings,opentaskbar-ui,opentaskbar-widgets-ui,opentaskbar-platform,opentaskbar-widgets,opentaskbar-app}` + `tools/xtask`.
 > Kaynaklar en sonda listelenmiştir. Belgelenmemiş davranışlar (`SetWindowBand`, `SHELLTRAYDATA` ofsetleri,
 > Win11 `TaskbarCreated` değişimi) her Windows sürüm yükseltmesinde yeniden doğrulanmalıdır.
 
@@ -37,6 +37,11 @@ seviyeli istemciye ulaşabilir (UIPI).
 
 ### 1.2 `Shell_NotifyIcon` yaşam döngüsü
 
+- `SHELLTRAYDATA` içindeki `NOTIFYICONDATAW` alanlarının ofsetleri 32 ve 64 bit
+  düzenlerinde farklıdır. Ayrıştırıcı, bildirilen yapı boyutunu ve çakışan eski
+  boyutlarda pencere tanıtıcısının hizalamasını kullanır. Bildirilen boyutu
+  karşılamayan paketleri reddeder. Bu aktarım biçimi belgelenmemiş Windows
+  davranışına bağlıdır ve Windows sürümlerinde canlı olarak doğrulanmalıdır.
 - Vista+ için `cbSize = sizeof(NOTIFYICONDATA)`; `NIM_ADD`'den hemen sonra **`NIM_SETVERSION(NOTIFYICON_VERSION_4)`** çağrılmalıdır.
 - Kimlik: `hWnd + uID` (klasik) veya **`guidItem` + `NIF_GUID`** (Win7+ önerilen). GUID, exe yolu
   değişse bile tek kaydı korur; MSIX/güncelleme/taşıma sonrası "promoted" seçimi kaybolmaz.
@@ -85,15 +90,15 @@ Değer değişmediyse `SetWindowPos` çağrısını atlamak gerekir; aksi halde 
 
 | Windows mekanizması | Rust koddaki yeri | Davranış |
 | :--- | :--- | :--- |
-| Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`; tek örnek kilidi |
-| Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok, başarısızlıkta journal'dan güvenli restore; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
+| Komut satırı modları | `crates/opentaskbar-app/src/lib.rs` | *(yok)* dock, `--settings`, `--restore`, `--extract-icons`, `--update*` / `action=update*`, `--software-render`, `--uninstall-cleanup`, `--read-jumplist`; tek örnek kilidi |
+| Görev çubuğu gizle/restore, AppBar | `crates/opentaskbar-shell/src/taskbar.rs`, `appbar.rs` | `SHAppBarMessage` state/reservation; geçerli recovery journal'ı yazılamazsa native taskbar değiştirilmez; state doğrulanmadan AppBar kaydı yok; geçici Explorer yanıtsızlığında oturum silahlı kalır ve sınırlı reconcile yeniden dener; dock yüksekliği `0` ise native taskbar'a dokunulmaz |
 | Kurtarma journal'ı | `crates/opentaskbar-shell/src/journal.rs` | `taskbar-state.txt`, yalnızca `ABS_AUTOHIDE \| ABS_ALWAYSONTOP` bitleri, bozuk/eski değer reddi, atomic `*.tmp` yazımı |
 | Flyout journal'ı | `crates/opentaskbar-shell/src/flyout_journal.rs`, `flyout_reposition.rs`, `flyout_writer.rs` | Start/Search/Control Center konumları, generation counter, HWND/PID doğrulaması, `native_flyout_reposition` tek anahtarı |
 | Watchdog (2. süreç) | `crates/opentaskbar-shell/src/watchdog.rs`, `tools/watchdog/watchdog.c`, `build.rs` | Yerleşik C PE, `--watchdog=<pid>:<token>`, 1 sn heartbeat, 4 sn × 3 kaçırma, clean-exit event'i, x64 `0x8664` / x86 `0x014C` |
 | Shell oturumu / `TaskbarCreated` | `crates/opentaskbar-shell/src/session.rs` | Kayıtlı mesaj, `wParam` kaynak etiketi (self/restore), idempotent yeniden kurulum |
 | Pencere takibi ve kuralları | `crates/opentaskbar-shell/src/tracker.rs`, `window_rules.rs` | Taskbar düğmesi olan gerçek uygulama pencereleri, cloak/hidden/sahip filtreleri |
-| Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `platform/win32.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
-| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `widgets/` | Fisheye, sürükle-bırak, 26 katalog widget'ı, on-demand GPUI Settings penceresi |
+| Auto-hide / fullscreen | `crates/opentaskbar-app/src/dock/{mod,autohide,shell_buttons,messages,run}.rs`, `dock/layout.rs`, `crates/opentaskbar-platform/src/monitors.rs` | Per-monitör 500 ms fullscreen taraması, shell overlay filtresi, flyout açıkken görünür kalma |
+| DirectComposition dock ve GPUI ayarlar | `crates/opentaskbar-app/src/dock/`, `ui/`, `crates/opentaskbar-widgets-ui/src/` | Fisheye, sürükle-bırak, 62 katalog widget'ı, on-demand GPUI Settings penceresi |
 | Paylaşılan veri | `crates/opentaskbar-core/src/paths.rs` | `%LOCALAPPDATA%\OpenTaskbar`: `settings.json`, `widget-data.json`, `log.txt`, `Themes\`, `secrets\`, journal'lar |
 | Deterministik kontroller | `crates/opentaskbar-core/tests/` | `shell_recovery.rs`, `production_seams.rs`, `i18n_parity.rs`, `dock_layout_extra.rs`, diğer sözleşme testleri |
 
@@ -103,18 +108,28 @@ kendi yayınladığın kabuk mesajını etiketle, ve tüm restore yollarını te
 
 ### Popup konumlandırması
 
-`opentaskbar-core/src/placement.rs` fiziksel ekran piksellerinde çalışan saf yerleşim hesabıdır.
+`crates/opentaskbar-core/src/placement.rs` fiziksel ekran piksellerinde çalışan saf yerleşim hesabıdır.
 Dock kenarından popup'ın açılacağı tarafı türetir; hizalamayı popup'ın diğer ekseninde uygular ve
 anchor monitörünün `rcWork` alanına sığdırır. Uygulama flyout'ları, bağlam menüleri, alt menüler ve
 shell flyout'ları bu hesabı kullanır. Yeni bir dock yönelimi gerçek anchor dikdörtgenini sağladığı
 sürece bu API'nin eksen varsayımını değiştirmez.
 
-Windows Başlat menüsünde taşınan HWND tam ekran boyutlu bir XAML yüzeyidir. Görünen panelin boyutu
-Windows UI Automation ile ölçülene kadar bu özel uyarlama `642 × 724 DIP` tahminini kullanır;
-`StartAnchor` kaydı `panel_source=nominal` alanıyla bu durumu açıkça belirtir. Merkez hizalı Windows
-görev çubuğunda panel monitör çalışma alanının ortasına yerleşir; sol hizalı düzende Başlat anchor'ı
-kullanılır. Dikey dock'un tam 90 derece görsel dönüşü dock renderer'ında ayrıca tamamlanmalıdır;
-yerleşim API'si fiziksel anchor dikdörtgeniyle bu değişikliği destekler.
+Windows Başlat menüsü ayrı bir pencere veya monitör boyutunda bir XAML yüzeyi olarak açılabilir.
+Yüzeyi tanımak için kaynak monitörün çalışma alanı ile pencerenin iki boyutu karşılaştırılır.
+`GetWindowRgnBox` çizim bölgesini pencereye göre fiziksel piksel cinsinden verir. Bölge yoksa
+açılışın dengelenmesi beklendikten sonra UI Automation ile ölçülen panel ve yan panellerin
+ekran koordinatları pencereye göre hesaplanır. Ölçüm alınamazsa tahmini panel boyutuyla
+taşıma yapılmaz. Doğrulanamayan bir ön konumlandırma geri alınır.
+
+Hedef, düğmenin bulunduğu monitörün güncel `rcWork` alanı ve DPI değeriyle hesaplanır.
+Boşluk için yer kalmazsa önce kenar payı azaltılır. Panelin kendisi bir eksende alandan
+büyükse o eksende başlangıç kenarı korunur. Windows'un panel boyutu değiştirilmez.
+`StartAnchor` kaydındaki `pos` taşıyıcının başlangıcıdır ve negatif olabilir. `visible` ise
+panelin ölçülen sol üst köşesini ve boyutlarını gösterir. Açılış sırasında panel değişirse
+aynı sınırlı doğrulama tekrarlanır. Kapanışta taşıyıcı kaynak monitöre geri döner.
+
+Dikey dock'un tam 90 derece görsel dönüşü dock renderer'ında ayrıca tamamlanmalıdır.
+Yerleşim API'si fiziksel anchor dikdörtgeniyle bu değişikliği destekler.
 
 ---
 
@@ -164,6 +179,13 @@ etrafında toplanmıştır.
 - Task View / Alt-Tab / flyout açıkken dock görünür kalır; ikincil dock yalnızca kendi monitöründeki
   fullscreen uygulama için gizlenir.
 
+### Özel Alt+Tab ve foreground sahipliği
+
+- Özel seçici klavye hareketini low-level hook üzerinden sahiplenir. Giriş penceresinin foreground talebi reddedilse de özel seçici ve klavye gezinmesi açık kalır.
+- Giriş penceresi klavye odağına sahipse, aynı zaman damgasını ve Alt tarafını taşıyan bırakma mesajının teslimini bekler. Sahiplik alınamadığında hook gerçek son Alt-up olayının tek karşılığını `SendInput` ile iletir. Yerine konan olayın hook zincirinde doğrulanması ve asenkron Alt durumunun bırakılmış olması üzerine, güncel seçim için tek bir hedef aktivasyon isteği yapılır. İletim doğrulanamazsa fiziksel bırakma olayı Windows'a geçirilir. Foreground değişikliği, UIPI engeli veya doğrulanamayan bırakma, güvensiz bir aktivasyon isteğine yol açmaz.
+- Enter ve Space, foreground sahipliği alınamadığında Alt bırakılıncaya kadar klavye gezinmesini durdurur. Esc açık iptaldir. İptal yalnızca ilgili oturum halen güncelse ve giriş penceresi foreground ise önceki pencereyi aktive eder. Seçim reddedildiğinde oturum kapanışı ek bir aktivasyon isteği oluşturmaz.
+- Tanılama için `OpenTaskbar.exe --alt-tab-trace` ile uygulamayı başlat. `%LOCALAPPDATA%\OpenTaskbar\log.txt` içindeki `EVENT AltTabTrace` kayıtlarında `keyboard-claim`, `alt-up`, `alt-up-relay`, `alt-up-relayed`, `alt-up-delivered`, `activation-handoff`, `activation-outcome` ve `overlay-restore` olaylarını aynı `g` kimliğiyle karşılaştır. Kayıtlar pencere içeriği veya başlığı içermez.
+
 ### Doğruluk ve sınırlar (P2)
 
 - Yazılar `Local\OpenTaskbar.Settings.Lock` ile serileştirilir; GUID temp dosya + rename kullanılır.
@@ -212,18 +234,18 @@ cargo test --workspace
 cargo check --workspace
 
 cargo xtask gate locale
-cargo xtask gate version --tag v0.3.5-dev
+cargo xtask gate version --tag v0.3.6-stable
 ```
 
 | Kontrol | Ne doğrular |
 | :--- | :--- |
 | `crates/opentaskbar-core/tests/shell_recovery.rs` | Journal satır ayrıştırma, retry/backoff, watchdog argümanları, `finally` modifier semantiği, 3 denemeli restore doğrulaması |
 | `crates/opentaskbar-core/tests/dock_layout_extra.rs` | Yay fiziği, raised-cosine falloff, overlap guard, gap/height çözümü, sabitlenmiş grup sırası |
-| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 14 × 2407 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
+| `crates/opentaskbar-core/tests/i18n_parity.rs`, `telemetry_parity.rs` | 25 × 2084 Rust anahtarı, çeviri regresyonları, yer tutucu korunması |
 | `crates/opentaskbar-shell/src/journal.rs` (unit) | Bozuk/eski journal, `*.tmp` atomic yazım, desteklenen bit maskesi |
 | `crates/opentaskbar-shell/src/watchdog.rs` (unit) | `--watchdog` argümanı, heartbeat token'ı, clean-exit sinyali |
-| `cargo xtask gate locale` | 14 × 1134 donmuş referans + 14 × 2407 Rust anahtarı, gerekli sözleşme anahtarları |
-| `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.5` ↔ MSIX `0.3.5.0` |
+| `cargo xtask gate locale` | 25 × 2084 Rust anahtarı, gerekli sözleşme anahtarları |
+| `cargo xtask gate version` | Tag ↔ Cargo workspace `0.3.6` ↔ MSIX `0.3.6.0` |
 
 ### Canlı smoke kontrol listesi
 
@@ -249,3 +271,19 @@ atılan adımlar, beklenen/gerçek sonuç, ekran görüntüsü/video yolu,
 Statik inceleme veya simülasyon tek başına **geçerli kanıt değildir**; yapılamayan test **not run** olarak işaretlenir.
 Kaynak seviyesindeki bir testin geçmesi canlı Windows uyumluluğunu kanıtlamaz; her Windows sürüm
 yükseltmesinde §1'deki belgelenmemiş davranışlar yeniden doğrulanmalıdır.
+
+## Lifecycle ve güncelleme işlemleri
+
+Dock yaşam döngüsü başlangıç, çalışma, yeniden oluşturma ve kapanış geçişlerini tek atomik durum üzerinden yönetir. Kapanış bekleyen yeniden oluşturmayı geçersiz kılar ve ilk kapanış nedeni korunur. Mesaj döngüsü hataları ile kaynağı belirlenemeyen `WM_QUIT` ayrı nedenlerle kaydedilir. Kapanış süresi aşılırsa mevcut zorunlu çıkış koruması devreye girer.
+
+Explorer kurtarma işçileri oturum neslini taşır. Yeniden deneme bütçesi ve bekleyen kurtarma isteği aynı oturum kilidi altında tutulur. Explorer yanıtsızken bütçe tükenirse mevcut dock zamanlayıcısı yanıt verme durumunu gözler. Sağlıklı Explorer üzerinde kalıcı AppBar hatası yeni bir sonsuz deneme döngüsü başlatmaz.
+
+Güncelleyici hedefin yanındaki `.update-state` kaydını atomik olarak yayımlar. İşlem indirme, doğrulama, kapanışı bekleme, kurma ve başlangıcı doğrulama aşamalarından geçer. Yeni süreç dock hazır olduğunda ve etkin native taskbar değişimi doğrulandığında, yalnızca başlatıcının miras verdiği olayı işaretler. Başarısız başlangıçta doğrulanmış yedek geri yüklenir. Belirsiz durumlarda yedek korunur. Başlangıçta çözülemeyen kayıt yeni güncellemeyi engeller. Kurulum dizinine yazma izni yoksa kaydın başlangıçta düzeltilmesi mümkün olmayabilir.
+
+## Ekran bazlı dock ayarları
+
+Ekranlar sayfasında ana ekran dışındaki her ekran için genel ayarları devralma, kapalı, ince şerit, tam dock, yalnızca bileşenler ve ana dock'u yansıtma seçenekleri bulunur. Açık profiller kalıcı ekran kimliğiyle eşleştirilir. Bağlı ve tekil bir ekranın eski GDI anahtarı, kalıcı kimlik elde edildiğinde taşınır. Kimlik bulunamazsa yeni profil eşleştirmesi yapılmaz ve kayıtlı profiller korunur. Eski ayarlarda profil bulunmadığında önceki genel davranış sürer.
+
+Tam dock ve yalnızca bileşenler için arka plan, opaklık, kabuk biçimi, otomatik gizleme, genişlik, yükseklik ve bileşen seçimi ekrana göre değiştirilebilir. Uygulama filtresi tam dock ve ince şeritte ayrı seçilebilir. Ekrana özgü boyut ve konum ayarları mevcut ayarlarla saklanır. Bağlantısı kesilen ekranın profili korunur.
+
+Ana dock için bir taşma ekranı seçildiğinde sığmayan son bileşenler, sıraları korunarak o ekranın dock'una yönlendirilir. Hedef ekran kapalı, ince şerit veya bağlantısızsa mevcut sıkıştırma ve kaydırma davranışı sürer. Yönlendirme kayıtlı bileşen yerleşimlerini değiştirmez. Hedefte de alan yetersizse mevcut kaydırma denetimleri kullanılabilir. Bileşenlerin dock veya Dynamic Island üzerinde gösterimi mevcut bileşen yerleşimi ayarlarına bağlıdır.

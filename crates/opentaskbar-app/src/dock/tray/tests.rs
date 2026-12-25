@@ -13,16 +13,18 @@ fn tray_flyout_options_arm_external_native_menu_retention() {
 #[test]
 fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
     let pins = Vec::new();
-    let loading = build_tray_flyout_spec(None, &TrayDiscoveryState::Loading, &pins);
+    let loading =
+        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Loading, &pins);
     assert!(loading.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("QuickLoading")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::QuickLoading)
     )));
 
-    let unavailable = build_tray_flyout_spec(None, &TrayDiscoveryState::Failed, &pins);
+    let unavailable =
+        build_tray_flyout_spec(TrayView::Manage, None, &TrayDiscoveryState::Failed, &pins);
     assert!(unavailable.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("SystemDataUnavailable")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::SystemDataUnavailable)
     )));
 
     let empty = TrayFlyoutSnapshot {
@@ -30,10 +32,15 @@ fn tray_flyout_distinguishes_loading_unavailable_and_empty_results() {
         rows: Vec::new(),
         icons: HashMap::new(),
     };
-    let ready = build_tray_flyout_spec(Some(&empty), &TrayDiscoveryState::Loading, &pins);
+    let ready = build_tray_flyout_spec(
+        TrayView::Manage,
+        Some(&empty),
+        &TrayDiscoveryState::Loading,
+        &pins,
+    );
     assert!(ready.blocks.iter().any(|block| matches!(
         block,
-        FlyoutBlock::Note(text) if text == &loc::t("TrayEmpty")
+        FlyoutBlock::Note(text) if text == loc::t(loc::Key::TrayEmpty)
     )));
 }
 
@@ -69,13 +76,23 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
         tray_uid: Some(2),
         ..first.clone()
     };
+    for view in [TrayView::Grid, TrayView::Manage] {
+        assert_double_click_survives_refresh(&first, &second, view);
+    }
+}
+
+fn assert_double_click_survives_refresh(
+    first: &BackgroundApp,
+    second: &BackgroundApp,
+    view: TrayView,
+) {
     let spec_for = |apps: &[BackgroundApp]| {
         let snapshot = TrayFlyoutSnapshot {
             apps: apps.to_vec(),
             rows: build_tray_flyout_rows(apps, &[], false),
             icons: HashMap::new(),
         };
-        build_tray_flyout_spec(Some(&snapshot), &TrayDiscoveryState::Loading, &[])
+        build_tray_flyout_spec(view, Some(&snapshot), &TrayDiscoveryState::Loading, &[])
     };
     let initial = spec_for(&[first.clone(), second.clone()]);
     let refreshed = spec_for(&[second.clone(), first.clone()]);
@@ -109,7 +126,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
 
     // A removed or ambiguous registration must not continue the previous click.
     for next in [
-        spec_for(std::slice::from_ref(&second)),
+        spec_for(std::slice::from_ref(second)),
         spec_for(&[first.clone(), first.clone()]),
     ] {
         clicks.press(Some(first_id), false);
@@ -125,13 +142,7 @@ fn tray_double_click_survives_refresh_of_the_same_icon() {
 
 #[test]
 fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
-    let worker = TraySnapshotWorker {
-        state: Mutex::new(TraySnapshotWorkerState {
-            running: false,
-            pending: None,
-        }),
-        ready: Condvar::new(),
-    };
+    let queue = crate::dock::worker_queue::IdleExitQueue::new();
     let request = |pin: &str| TraySnapshotRequest {
         pinned_paths: vec![pin.to_owned()],
         pins_in_flyout_only: false,
@@ -141,12 +152,12 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
 
     let first = request("first");
     let first_state = first.state.clone();
-    let (spawn, superseded) = worker.enqueue(first);
+    let (spawn, superseded) = queue.replace(first);
     assert!(spawn, "the first request must start the worker");
     assert!(superseded.is_none());
 
     let second = request("second");
-    let (spawn, superseded) = worker.enqueue(second);
+    let (spawn, superseded) = queue.replace(second);
     assert!(!spawn, "the running worker must not be spawned twice");
     assert_eq!(
         superseded
@@ -162,7 +173,7 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
     ));
 
     let third = request("third");
-    let (spawn, superseded) = worker.enqueue(third);
+    let (spawn, superseded) = queue.replace(third);
     assert!(!spawn);
     assert_eq!(
         superseded
@@ -171,20 +182,11 @@ fn tray_snapshot_queue_keeps_only_the_latest_pending_request() {
         ["second"]
     );
 
-    let state = worker
-        .state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pending_count = state.pending.iter().count();
-    let pending_pins = state
-        .pending
-        .as_ref()
-        .map(|request| request.pinned_paths.clone());
-    drop(state);
-    assert_eq!(pending_count, 1, "only one request may wait for the worker");
-    assert_eq!(
-        pending_pins.as_deref(),
-        Some(["third".to_owned()].as_slice())
+    let pending = queue.next_or_retire().expect("one request is pending");
+    assert_eq!(pending.pinned_paths, ["third"]);
+    assert!(
+        queue.next_or_retire().is_none(),
+        "only one request may wait for the worker"
     );
 }
 
@@ -233,9 +235,9 @@ fn window(path: &str, pid: u32, hwnd: usize) -> RunningWindow {
     RunningWindow {
         hwnd,
         pid,
-        title: "Visible Window".to_owned(),
-        exe_path: path.to_owned(),
-        aumid: String::new(),
+        title: "Visible Window".into(),
+        exe_path: path.into(),
+        aumid: "".into(),
         is_foreground: false,
     }
 }
@@ -303,7 +305,7 @@ fn app_row_ids_follow_the_four_action_stride() {
     // Footer ButtonBar ids (1, 2) and native-menu ids (>= 5000) are outside the row range.
     const {
         assert!(APP_ROW_ID_BASE > 2);
-        assert!(NATIVE_MENU_COMMAND_BASE > APP_ROW_ID_BASE + APP_ROW_ID_STRIDE * 100);
+        assert!(5_000 > APP_ROW_ID_BASE + APP_ROW_ID_STRIDE * 100);
     }
 }
 
@@ -325,11 +327,25 @@ fn app_row_id_decoding_recovers_row_and_action_without_collisions() {
     // Native command ids are deliberately not special-cased by the pure decoder;
     // the context-menu handler resolves them separately from the native map.
     assert_eq!(
-        decode_app_row_id(NATIVE_MENU_COMMAND_BASE),
-        Some((
-            ((NATIVE_MENU_COMMAND_BASE - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize,
-            0
-        ))
+        decode_app_row_id(5_000),
+        Some((((5_000 - APP_ROW_ID_BASE) / APP_ROW_ID_STRIDE) as usize, 0))
+    );
+}
+
+#[test]
+fn live_pin_surface_key_reuses_the_buffer_and_matches_the_formatted_key() {
+    let mut key = String::new();
+    live_pin_surface_key_into(r"C:\Apps\Mouse.exe", &mut key);
+    assert_eq!(key, live_pin_surface_key(r"C:\Apps\Mouse.exe"));
+    assert_eq!(key, r"tray-live:C:\Apps\Mouse.exe");
+    let capacity = key.capacity();
+    // Same-length pin: the cached key is rewritten in place, no new allocation.
+    live_pin_surface_key_into(r"C:\Apps\Keyboard", &mut key);
+    assert_eq!(key, live_pin_surface_key(r"C:\Apps\Keyboard"));
+    assert_eq!(
+        key.capacity(),
+        capacity,
+        "reused buffer must not reallocate"
     );
 }
 
@@ -397,75 +413,6 @@ fn hwnd_fallback_fills_only_rows_without_a_window() {
         fresh[0].hwnd, 77,
         "snapshot pid match is the second fallback"
     );
-}
-
-#[test]
-fn native_menu_commands_are_remapped_without_colliding_with_rows() {
-    let entries = vec![
-        MenuEntry::item(1, MenuIcon::Terminal, "Restore".to_owned()),
-        MenuEntry::Separator,
-        MenuEntry::item(0xF020, MenuIcon::Close, "Minimize".to_owned()),
-    ];
-    let (commands, items) = remap_native_menu_entries(entries);
-    assert_eq!(
-        commands,
-        vec![
-            (NATIVE_MENU_COMMAND_BASE, 1),
-            (NATIVE_MENU_COMMAND_BASE + 2, 0xF020),
-        ]
-    );
-    assert!(matches!(items[1], MenuEntry::Separator));
-    let MenuEntry::Item { id, .. } = items[0] else {
-        panic!("first native entry must stay selectable");
-    };
-    assert_eq!(id, NATIVE_MENU_COMMAND_BASE);
-    assert!(id >= 5000);
-    // Native command ids must never collide with a widget row id (100..).
-    assert!(
-        items
-            .iter()
-            .all(|entry| !matches!(entry, MenuEntry::Item { id: 1..=99, .. }))
-    );
-}
-
-#[test]
-fn nested_native_menu_commands_are_remapped_and_dispatched() {
-    let entries = vec![
-        MenuEntry::item(4, MenuIcon::Terminal, "Top"),
-        MenuEntry::submenu(
-            MenuIcon::Terminal,
-            "Nested",
-            vec![
-                MenuEntry::item(0xF020, MenuIcon::Close, "Minimize"),
-                MenuEntry::submenu(
-                    MenuIcon::Terminal,
-                    "Deeper",
-                    vec![MenuEntry::item(9, MenuIcon::Terminal, "Deep")],
-                ),
-            ],
-        ),
-    ];
-    let (commands, items) = remap_native_menu_entries(entries);
-    assert_eq!(
-        commands,
-        vec![
-            (NATIVE_MENU_COMMAND_BASE, 4),
-            (NATIVE_MENU_COMMAND_BASE + 2, 0xF020),
-            (NATIVE_MENU_COMMAND_BASE + 4, 9),
-        ]
-    );
-    let MenuEntry::Submenu { items: nested, .. } = &items[1] else {
-        panic!("submenu must be preserved");
-    };
-    assert!(
-        nested
-            .iter()
-            .all(|entry| !matches!(entry, MenuEntry::Item { id: 1..=99, .. }))
-    );
-    let MenuEntry::Submenu { items: deeper, .. } = &nested[1] else {
-        panic!("nested submenu must be preserved");
-    };
-    assert!(matches!(deeper[0], MenuEntry::Item { id, .. } if id >= NATIVE_MENU_COMMAND_BASE));
 }
 
 #[test]
@@ -789,29 +736,6 @@ fn merge_live_and_registry_apps_preserves_unobserved_apps_without_duplicating_li
     assert_eq!(merged[1].pid, 6940);
 }
 
-#[test]
-fn merge_live_and_registry_apps_ignores_stale_registry_uid_of_live_app() {
-    let live = vec![BackgroundApp {
-        name: "MSIAfterburner".into(),
-        exe_path: r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe".into(),
-        pid: 4100,
-        tray_hwnd: 0x2002,
-        tray_uid: Some(0x0004_1A2C),
-        callback_message: 0x8001,
-        ..Default::default()
-    }];
-    let registry = vec![BackgroundApp {
-        name: "MSIAfterburner".into(),
-        exe_path: r"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe".into(),
-        pid: 4100,
-        tray_uid: Some(0x0033_0468),
-        ..Default::default()
-    }];
-    let merged = merge_live_and_registry_apps(live, registry);
-    assert_eq!(merged.len(), 1);
-    assert_eq!(merged[0].tray_hwnd, 0x2002);
-}
-
 #[cfg(not(feature = "store"))]
 #[test]
 fn merge_background_apps_keeps_unpromoted_registry_apps() {
@@ -830,7 +754,7 @@ fn merge_background_apps_keeps_unpromoted_registry_apps() {
         pid: 5320,
         title: "ChatGPT".into(),
         exe_path: r"C:\Program Files\ChatGPT\ChatGPT.exe".into(),
-        aumid: String::new(),
+        aumid: "".into(),
         is_foreground: false,
     }];
     let apps = merge_background_apps(registry, windows);
@@ -893,6 +817,7 @@ fn external_menu_placement_coalesces_pending_requests_to_the_latest_click() {
 }
 
 #[test]
+#[cfg(not(feature = "store"))]
 #[ignore = "live interactive Windows desktop diagnostic"]
 fn live_background_apps_and_resource_benchmark() {
     use windows_sys::Win32::Foundation::FILETIME;
@@ -1089,37 +1014,250 @@ fn opentaskbar_self_pid_descendants_and_current_exe_are_filtered() {
     ));
 }
 
-#[test]
-fn legacy_context_menu_fallback_only_for_unknown_versions() {
-    // A known protocol version is posted by the regular live route; the legacy
-    // fallback must not post a second, differently shaped right-click.
-    let known = BackgroundApp {
-        tray_hwnd: 0x1234,
-        callback_message: WM_APP + 7,
-        tray_version: Some(4),
+fn named_app(name: &str, uid: u32, tooltip: Option<&str>) -> BackgroundApp {
+    BackgroundApp {
+        name: name.to_owned(),
+        tooltip: tooltip.map(str::to_owned),
+        exe_path: format!(r"C:\Apps\{name}.exe"),
+        pid: 4000,
+        tray_uid: Some(uid),
         ..Default::default()
-    };
-    assert_eq!(
-        post_unknown_version_tray_context_menu(&known, POINT { x: 0, y: 0 }),
-        TrayContextMenuResult::Unavailable
-    );
-    // Without an owner window or callback there is nothing to post to.
-    let unknown_without_owner = BackgroundApp {
-        tray_version: None,
-        ..Default::default()
-    };
-    assert_eq!(
-        post_unknown_version_tray_context_menu(&unknown_without_owner, POINT { x: 0, y: 0 }),
-        TrayContextMenuResult::Unavailable
-    );
+    }
+}
+
+fn snapshot_of(apps: Vec<BackgroundApp>) -> TrayFlyoutSnapshot {
+    TrayFlyoutSnapshot {
+        rows: build_tray_flyout_rows(&apps, &[], false),
+        apps,
+        icons: HashMap::new(),
+    }
+}
+
+fn button_ids(spec: &FlyoutSpec) -> Vec<u32> {
+    spec.blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::ButtonBar(buttons) => Some(buttons),
+            _ => None,
+        })
+        .flatten()
+        .map(|button| button.id)
+        .collect()
 }
 
 #[test]
-fn winforms_tray_receiver_matches_only_windows_forms_classes() {
-    assert!(is_winforms_window_class(
-        "WindowsForms10.Window.0.app.0.30d1501_r6_ad1"
+fn grid_view_has_no_heading_and_two_actions_below_the_icons() {
+    let snapshot = snapshot_of(vec![
+        named_app("Alpha", 1, None),
+        named_app("Beta", 1, None),
+    ]);
+    let spec = build_tray_flyout_spec(
+        TrayView::default(),
+        Some(&snapshot),
+        &TrayDiscoveryState::Loading,
+        &[],
+    );
+    assert_eq!(spec.title, "");
+    assert_eq!(spec.subtitle, None);
+    assert!(matches!(
+        spec.blocks.as_slice(),
+        [
+            FlyoutBlock::TrayIconGrid(cells),
+            FlyoutBlock::Separator,
+            FlyoutBlock::ButtonBar(_),
+        ] if cells.len() == 2
     ));
-    assert!(!is_winforms_window_class("QTrayIconMessageWindowClass"));
-    assert!(!is_winforms_window_class("Electron_NotifyIconHostWindow"));
-    assert_eq!(WINFORMS_TRAY_CALLBACK_MESSAGE, 0x0800);
+    assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
+}
+
+#[test]
+fn grid_keeps_the_actions_while_loading_unavailable_or_empty() {
+    let empty = snapshot_of(Vec::new());
+    for (snapshot, state, key) in [
+        (None, TrayDiscoveryState::Loading, "QuickLoading"),
+        (None, TrayDiscoveryState::Failed, "SystemDataUnavailable"),
+        (Some(&empty), TrayDiscoveryState::Loading, "TrayEmpty"),
+    ] {
+        let spec = build_tray_flyout_spec(TrayView::Grid, snapshot, &state, &[]);
+        assert_eq!(
+            spec.blocks.first(),
+            Some(&FlyoutBlock::Note(Cow::Borrowed(loc::t(key))))
+        );
+        assert_eq!(button_ids(&spec), [MANAGE_APPS_ID, WINDOWS_TRAY_ID]);
+    }
+}
+
+#[test]
+fn view_switches_only_on_its_two_buttons() {
+    assert_eq!(TrayView::default(), TrayView::Grid);
+    assert_eq!(
+        TrayView::selected_by(MANAGE_APPS_ID),
+        Some(TrayView::Manage)
+    );
+    assert_eq!(TrayView::selected_by(SHOW_GRID_ID), Some(TrayView::Grid));
+    for id in [
+        TASK_MANAGER_ID,
+        WINDOWS_TRAY_ID,
+        APP_ROW_ID_BASE,
+        APP_ROW_ID_BASE + 1,
+    ] {
+        assert_eq!(TrayView::selected_by(id), None);
+    }
+}
+
+#[test]
+fn manage_view_is_the_list_with_a_way_back_to_the_grid() {
+    let snapshot = snapshot_of(vec![named_app("Alpha", 1, None)]);
+    let spec = build_tray_flyout_spec(
+        TrayView::Manage,
+        Some(&snapshot),
+        &TrayDiscoveryState::Loading,
+        &[],
+    );
+    assert_eq!(spec.title, loc::t(loc::Key::TrayApps));
+    assert_eq!(
+        spec.subtitle,
+        Some(loc::t(loc::Key::TrayAppsRunningOne).to_owned())
+    );
+    assert!(matches!(
+        spec.blocks.as_slice(),
+        [
+            FlyoutBlock::HeaderAction {
+                id: SHOW_GRID_ID,
+                ..
+            },
+            FlyoutBlock::AppRow {
+                id: APP_ROW_ID_BASE,
+                ..
+            },
+            FlyoutBlock::Separator,
+            FlyoutBlock::ButtonBar(_),
+        ]
+    ));
+    assert_eq!(button_ids(&spec), [TASK_MANAGER_ID, WINDOWS_TRAY_ID]);
+}
+
+#[test]
+fn grid_cells_follow_the_list_order_and_share_its_open_ids() {
+    let apps = vec![
+        named_app("Alpha", 1, None),
+        named_app("Beta", 1, None),
+        named_app("Gamma", 1, None),
+    ];
+    let pins = [r"C:\Apps\Gamma.exe".to_owned()];
+    let snapshot = TrayFlyoutSnapshot {
+        rows: build_tray_flyout_rows(&apps, &pins, true),
+        apps,
+        icons: HashMap::new(),
+    };
+    let state = TrayDiscoveryState::Loading;
+    let grid = build_tray_flyout_spec(TrayView::Grid, Some(&snapshot), &state, &pins);
+    let list = build_tray_flyout_spec(TrayView::Manage, Some(&snapshot), &state, &pins);
+    let Some(FlyoutBlock::TrayIconGrid(cells)) = grid.blocks.first() else {
+        panic!("grid view starts with the icon grid");
+    };
+    let rows: Vec<_> = list
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            FlyoutBlock::AppRow {
+                id,
+                identity,
+                title,
+                ..
+            } => Some((*id, identity.clone(), title.clone())),
+            _ => None,
+        })
+        .collect();
+    let from_grid: Vec<_> = cells
+        .iter()
+        .map(|cell| (cell.id, cell.identity.clone(), cell.name.clone()))
+        .collect();
+    assert_eq!(from_grid, rows);
+    assert_eq!(cells[0].name, "Gamma");
+}
+
+#[test]
+fn icons_sharing_an_app_name_are_named_by_their_own_tooltip() {
+    let snapshot = snapshot_of(vec![
+        named_app("Sync", 1, Some("Sync - work")),
+        named_app("Sync", 2, Some("Sync - personal")),
+        named_app("Chat", 1, Some("Chat - 3 unread")),
+    ]);
+    let names: Vec<_> = tray_grid_cells(&snapshot, &[])
+        .into_iter()
+        .map(|cell| cell.name)
+        .collect();
+    assert_eq!(names, ["Sync - work", "Sync - personal", "Chat"]);
+}
+
+#[test]
+fn grid_actions_stack_only_when_a_translation_is_too_long() {
+    let side_by_side = tray_grid_actions("Manage apps", "Windows tray");
+    assert!(matches!(
+        side_by_side.as_slice(),
+        [FlyoutBlock::ButtonBar(buttons)] if buttons.len() == 2
+            && buttons.iter().all(|button| !button.full_width)
+    ));
+
+    for (manage, system_tray) in [
+        ("Gérer les apps", "Zone de notification Windows"),
+        ("Gerenciar apps", "Área de notificação do Windows"),
+    ] {
+        let stacked = tray_grid_actions(manage, system_tray);
+        let [
+            FlyoutBlock::ButtonBar(first),
+            FlyoutBlock::ButtonBar(second),
+        ] = stacked.as_slice()
+        else {
+            panic!("long labels get one row each");
+        };
+        for (bar, id, label) in [
+            (first, MANAGE_APPS_ID, manage),
+            (second, WINDOWS_TRAY_ID, system_tray),
+        ] {
+            assert_eq!(bar.len(), 1);
+            assert_eq!(bar[0].id, id);
+            assert_eq!(bar[0].label, label);
+            assert!(bar[0].full_width);
+        }
+    }
+}
+
+#[test]
+fn transparent_flashing_tray_icon_falls_back_to_visible_artwork() {
+    use opentaskbar_platform::icon_cache::RawIcon;
+
+    let blank = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![0; 16].into(),
+    };
+    let visible = RawIcon {
+        width: 2,
+        height: 2,
+        pixels: vec![255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].into(),
+    };
+    assert!(!super::has_visible_pixels(&blank));
+    assert!(super::has_visible_pixels(&visible));
+}
+
+#[test]
+fn tray_owner_is_found_when_the_app_uses_its_window_handle_as_icon_uid() {
+    let windows = [(7, 100), (7, 200)];
+    // The recorded uid wins when a window still owns it.
+    let recorded = |hwnd: usize, uid: u32| (hwnd, uid) == (100, 5);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, recorded),
+        Some((7, 100, 5))
+    );
+    // Per-run uid: the registry holds the handle of an earlier run.
+    let per_run = |hwnd: usize, uid: u32| (hwnd, uid) == (200, 200);
+    assert_eq!(
+        registered_tray_owner(&windows, 5, per_run),
+        Some((7, 200, 200))
+    );
+    // No icon at all, and an ambiguous owner, stay hidden.
+    assert_eq!(registered_tray_owner(&windows, 5, |_, _| false), None);
+    assert_eq!(registered_tray_owner(&windows, 5, |_, uid| uid == 5), None);
 }

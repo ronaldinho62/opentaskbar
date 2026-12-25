@@ -27,6 +27,8 @@ pub struct TwitchChannelStatus {
     pub title: String,
     pub game_name: String,
     pub viewers: u64,
+    /// The channel is live but its viewer count is missing, so `viewers` is no reading.
+    pub viewers_unknown: bool,
     pub followers: Option<u64>,
     /// UTC Unix seconds the current broadcast started (`stream.createdAt`); `None` while
     /// offline or when the field is missing or malformed.
@@ -196,10 +198,9 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
                     .to_owned(),
                 stream
                     .get("viewersCount")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0),
+                    .and_then(serde_json::Value::as_u64),
             ),
-            None => (false, String::new(), String::new(), 0),
+            None => (false, String::new(), String::new(), None),
         };
         let started_at_unix = stream
             .and_then(|stream| stream.get("createdAt"))
@@ -211,7 +212,8 @@ pub fn parse_twitch_gql(body: &str, requested: &[String]) -> Vec<TwitchChannelSt
             is_live,
             title,
             game_name,
-            viewers,
+            viewers: viewers.unwrap_or(0),
+            viewers_unknown: is_live && viewers.is_none(),
             followers,
             started_at_unix,
         });
@@ -314,16 +316,69 @@ fn twitch_cache_key(channels: &[String]) -> String {
     channels.join(",")
 }
 
+/// Follower counts fetched within the last poll interval, shared with the Social chip so a
+/// login configured in both widgets is not requested twice. Only counts are kept; live state
+/// still comes from each widget's own cache.
+static RECENT_FOLLOWERS: OnceLock<Mutex<HashMap<String, RecentTwitchFollowers>>> = OnceLock::new();
+
+struct RecentTwitchFollowers {
+    fetched_at: Instant,
+    followers: u64,
+    display_name: String,
+}
+
+fn recent_followers() -> &'static Mutex<HashMap<String, RecentTwitchFollowers>> {
+    RECENT_FOLLOWERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn follower_share_window() -> Duration {
+    Duration::from_secs(TWITCH_POLL_SECS)
+}
+
+/// Publishes the follower counts of a completed widget fetch for the Social chip.
+pub(crate) fn publish_twitch_followers(channels: &[TwitchChannelStatus]) {
+    publish_twitch_followers_at(channels, Instant::now());
+}
+
+fn publish_twitch_followers_at(channels: &[TwitchChannelStatus], now: Instant) {
+    let Ok(mut cache) = recent_followers().lock() else {
+        return;
+    };
+    cache.retain(|_, entry| {
+        now.saturating_duration_since(entry.fetched_at) < follower_share_window()
+    });
+    for channel in channels {
+        if let Some(followers) = channel.followers {
+            cache.insert(
+                channel.login.clone(),
+                RecentTwitchFollowers {
+                    fetched_at: now,
+                    followers,
+                    display_name: channel.display_name.clone(),
+                },
+            );
+        }
+    }
+}
+
+/// Follower count of `login` when the Twitch widget fetched it within the share window.
+pub(crate) fn cached_twitch_followers(login: &str, now: Instant) -> Option<(u64, String)> {
+    let mut cache = recent_followers().lock().ok()?;
+    let entry = cache.get(login)?;
+    if now.saturating_duration_since(entry.fetched_at) >= follower_share_window() {
+        cache.remove(login);
+        return None;
+    }
+    let followers = (entry.followers, entry.display_name.clone());
+    drop(cache);
+    Some(followers)
+}
+
 /// Refreshes the Twitch cache off the UI thread. Returns immediately (touching no
 /// network) while disabled/unconfigured, cooling down after a failure, or before the
 /// three-minute polling interval elapses.
 pub fn refresh_twitch(cache: &Arc<Mutex<TwitchCache>>, channels: &[String], force: bool) {
-    refresh_twitch_with_spawner(cache, channels, force, |name, work| {
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(work)
-            .map(|_| ())
-    });
+    refresh_twitch_with_spawner(cache, channels, force, spawn_named);
 }
 
 pub(crate) fn refresh_twitch_with_spawner<S>(
@@ -387,7 +442,7 @@ pub(crate) fn refresh_twitch_with_spawner<S>(
                 ("Accept", "application/json"),
             ];
             let (parsed, retry_after) = fetch_twitch_statuses_with(&requested, || {
-                winhttp_json(
+                super::http::winhttp_auth_json(
                     "POST",
                     TWITCH_GQL_HOST,
                     TWITCH_GQL_PATH,
@@ -397,6 +452,7 @@ pub(crate) fn refresh_twitch_with_spawner<S>(
             });
             let now = Instant::now();
             let failed = parsed.is_none();
+            let mut committed: Option<Vec<TwitchChannelStatus>> = None;
             if let Ok(mut guard) = worker_cache.lock() {
                 // A different configured list or newer fetch started while this fetch was in flight:
                 // never publish stale results or clear the newer worker's `loading` flag.
@@ -409,10 +465,14 @@ pub(crate) fn refresh_twitch_with_spawner<S>(
                     guard.channels = statuses;
                     guard.last_fetch = Some(now);
                     guard.retry_at = None;
+                    committed = Some(guard.channels.clone());
                 } else {
                     let backoff = retry_after.map_or(120, u64::from).clamp(30, 900);
                     guard.retry_at = Some(now + Duration::from_secs(backoff));
                 }
+            }
+            if let Some(channels) = committed {
+                publish_twitch_followers_at(&channels, now);
             }
         }),
     )
@@ -553,6 +613,22 @@ mod tests {
         assert_eq!(parsed[1].login, "offlinech");
         assert!(!parsed[1].is_live);
         assert_eq!(parsed[1].followers, Some(4_812_345));
+    }
+
+    #[test]
+    fn a_missing_viewer_count_is_not_read_as_zero() {
+        let read = |stream: serde_json::Value| {
+            let body = serde_json::json!({
+                "data": { "users": [{ "login": "deniz", "stream": stream }] }
+            })
+            .to_string();
+            let parsed = parse_twitch_gql(&body, &["deniz".to_owned()]);
+            (parsed[0].viewers, parsed[0].viewers_unknown)
+        };
+        assert_eq!(read(serde_json::json!({ "viewersCount": 0 })), (0, false));
+        assert_eq!(read(serde_json::json!({ "viewersCount": null })), (0, true));
+        assert_eq!(read(serde_json::json!({})), (0, true));
+        assert_eq!(read(serde_json::Value::Null), (0, false));
     }
 
     #[test]
@@ -794,5 +870,27 @@ mod tests {
             },
         );
         assert!(spawned.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn follower_counts_are_shared_for_one_poll_interval() {
+        let now = Instant::now();
+        let channel = TwitchChannelStatus {
+            login: "share_test_login".to_owned(),
+            display_name: "Share Test".to_owned(),
+            followers: Some(42),
+            ..TwitchChannelStatus::default()
+        };
+        publish_twitch_followers_at(std::slice::from_ref(&channel), now);
+        assert_eq!(
+            cached_twitch_followers("share_test_login", now),
+            Some((42, "Share Test".to_owned()))
+        );
+        // Expired entries are dropped instead of served.
+        assert_eq!(
+            cached_twitch_followers("share_test_login", now + follower_share_window()),
+            None
+        );
+        assert_eq!(cached_twitch_followers("share_test_login", now), None);
     }
 }

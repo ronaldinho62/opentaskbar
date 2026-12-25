@@ -1,14 +1,32 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::bool_to_int_with_if,
     clippy::redundant_closure_for_method_calls
 )]
+use crate::dock::drag_input;
+use crate::dock::widget_transfer::{self, WidgetTransferSource, WidgetTransferSurface};
 use crate::dock::*;
 use crate::touch::{FLICK_MIN_VELOCITY, TouchEvent, TouchGesture};
+use opentaskbar_ui::chip_look::TailAction;
+use windows_sys::Win32::Foundation::POINT;
+
+const DOCK_SCROLL_WIDGET_WHEEL_GUARD: Duration = Duration::from_millis(450);
+
+fn wheel_widget_for_tick(
+    widget: Option<String>,
+    last: Option<Instant>,
+    now: Instant,
+    scrollable: bool,
+) -> Option<String> {
+    if scrollable && last.is_some_and(|at| now.duration_since(at) < DOCK_SCROLL_WIDGET_WHEEL_GUARD)
+    {
+        None
+    } else {
+        widget
+    }
+}
 
 /// App slot chosen for a click point: geometry must actually be over the app
 /// area, and the index must come from `(mx, my)` - never from `hovered_idx`,
@@ -29,59 +47,97 @@ fn middle_press_matches(
     pressed.is_some() && pressed == released
 }
 
-/// Target insertion slot (`0..spans.len()`) when dragging a variable-width widget or
-/// fixed-width folder stack across horizontal `(left, width)` spans with hysteresis.
+/// Target insertion slot (`0..spans.len()`) of the item measured at
+/// `spans[from]` among the resting `(start, width)` spans of the strip, with
+/// `center` its dragged main-axis center and `current` its present target.
+///
+/// The item swaps with a neighbour once its center passes that neighbour's
+/// center by `max(DRAG_THRESHOLD_PX, ratio × neighbour width)`, and swaps back
+/// only once it returns as far past the other side. A wide neighbour therefore
+/// moves late and predictably instead of jumping its full width as soon as the
+/// gap is crossed, and a jitter at the threshold never flips the order.
 #[must_use]
-pub(crate) fn drag_reorder_target(
+pub(crate) fn drag_reorder_target_centers(
     spans: &[(f32, f32)],
-    pointer_x: f32,
-    current_to: usize,
-    hysteresis: f32,
+    center: f32,
+    from: usize,
+    current: usize,
+    ratio: f32,
 ) -> usize {
     if spans.len() <= 1 {
         return 0;
     }
-    let mut idx = current_to.min(spans.len() - 1);
-    while idx + 1 < spans.len() {
-        let boundary = (spans[idx].0 + spans[idx].1 + spans[idx + 1].0) * 0.5;
-        if pointer_x > boundary + hysteresis {
-            idx += 1;
+    let last = spans.len() - 1;
+    let from = from.min(last);
+    let dragged_width = spans[from].1;
+    // The neighbour that changes sides between targets `t` and `t + 1`. Items
+    // past the dragged one keep their measured place until it passes them.
+    // Narrow utility items (such as the 24 DIP tray chevron) otherwise sit
+    // completely buried under a wide chip before the chip's center crosses them,
+    // so shift their crossing boundary symmetrically by half the width excess.
+    let crossing = |t: usize| {
+        let (start, width) = spans[if t >= from { t + 1 } else { t }];
+        let excess = if width <= 36.0 && dragged_width > width {
+            (dragged_width - width) * 0.5
+        } else {
+            0.0
+        };
+        let boundary = if t < from {
+            start + width * 0.5 + excess
+        } else {
+            start + width * 0.5 - excess
+        };
+        (boundary, (width * ratio).max(DRAG_THRESHOLD_PX))
+    };
+    let mut target = current.min(last);
+    while target < last {
+        let (neighbour, hysteresis) = crossing(target);
+        if center > neighbour + hysteresis {
+            target += 1;
         } else {
             break;
         }
     }
-    while idx > 0 {
-        let boundary = (spans[idx - 1].0 + spans[idx - 1].1 + spans[idx].0) * 0.5;
-        if pointer_x < boundary - hysteresis {
-            idx -= 1;
+    while target > 0 {
+        let (neighbour, hysteresis) = crossing(target - 1);
+        if center < neighbour - hysteresis {
+            target -= 1;
         } else {
             break;
         }
     }
-    idx
+    target
 }
 
 impl DockState {
+    /// (Re-)arms the one-shot `TME_LEAVE` notification for this dock window.
+    fn register_mouse_leave(&self) {
+        let mut tme = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd as HWND,
+            dwHoverTime: 0,
+        };
+        // SAFETY: `tme` is a fully initialized TRACKMOUSEEVENT for a live HWND.
+        unsafe {
+            TrackMouseEvent(&mut tme);
+        }
+    }
+
     pub(crate) fn handle_mouse_move(&mut self, mx: f32, my: f32) {
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let phys_main = axis.main_coordinate(mx, my);
+        let main = self.logical_main_coordinate(axis, mx, my);
         let cleared_keyboard_nav = self.clear_keyboard_navigation(true);
         self.note_preview_aim_sample();
         self.pointer_over_content = self.hit_test_dips(mx, my);
         if cleared_keyboard_nav {
-            self.update_visuals();
+            self.update_visuals(); // Also synchronizes the input region.
+        } else {
+            self.sync_input_region();
         }
-        self.sync_input_region();
         if !self.tracking_mouse {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: self.hwnd as HWND,
-                dwHoverTime: 0,
-            };
-            unsafe {
-                TrackMouseEvent(&mut tme);
-            }
+            self.register_mouse_leave();
             self.tracking_mouse = true;
             self.evaluate_auto_hide();
         }
@@ -119,21 +175,27 @@ impl DockState {
             let natural_w = if vertical {
                 layout::side_dock_height_dips(
                     self.slots.len() + 3,
-                    self.size_profile().cell + slot_gap(&self.settings),
+                    self.size_profile().cell + self.slot_gap(),
                     22.0,
                     self.settings.show_desktop_button,
-                    self.monitor.height() as f32 / self.dpi - 24.0,
+                    self.mon_h_dips() - 24.0,
                 )
             } else {
-                content_min_pill_width(&self.settings, self.slots.len(), self.mon_w_dips())
+                content_min_with_widgets_with_profile(
+                    &self.settings,
+                    self.slots.len(),
+                    self.mon_w_dips(),
+                    self.effective.active_widgets.as_deref().unwrap_or_default(),
+                    self.size_profile(),
+                )
             };
             let min_w = if vertical {
                 layout::MIN_CELL_SIZE_DIPS * 2.0
             } else {
-                scroll_min_pill_width(&self.settings).min(natural_w)
+                scroll_min_pill_width_with(self.size_profile()).min(natural_w)
             };
             let max_w = if vertical {
-                self.monitor.height() as f32 / self.dpi - 24.0
+                self.mon_h_dips() - 24.0
             } else {
                 (self.mon_w_dips() - 16.0).max(min_w)
             };
@@ -147,17 +209,54 @@ impl DockState {
             return;
         }
 
+        // A widget transfer is routed by the low-level mouse hook after the
+        // pointer leaves this NOACTIVATE window. Keep the existing Dock
+        // reorder path for a target in this same HWND, but stop feeding local
+        // hit tests while the target is another surface or a gap.
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| {
+                source.surface == WidgetTransferSurface::Dock && source.hwnd == self.hwnd
+            })
+        {
+            let mut point = POINT::default();
+            let target = if unsafe { GetCursorPos(&raw mut point) } != 0 {
+                let target = widget_transfer::update_point(point, Some(&self.dcomp));
+                widget_transfer::notify_target();
+                target
+            } else {
+                None
+            };
+            let same_dock = target.is_some_and(|target| {
+                target.surface == WidgetTransferSurface::Dock && target.hwnd == self.hwnd
+            });
+            if !same_dock {
+                self.update_visuals();
+                return;
+            }
+        }
+
+        // Item drags only record the pointer here; the next VSync tick applies
+        // it once (reorder target, follow spring, visuals), however fast the
+        // mouse reports.
         if self.drag.is_some() {
             self.hide_preview_now();
-            self.update_drag(main);
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            self.track_drag_pointer(main, cross);
+            if self.drag.is_some_and(|drag| drag.active) {
+                self.update_app_drag_ghost(self.click_screen_point(mx, my));
+            }
             self.cancel_widget_hover();
-            self.update_visuals();
-            self.ensure_animation();
+            self.request_drag_frame();
             return;
         }
 
         if let Some(scrub) = self.media_scrub {
-            self.widget_runtime.update_media_drag(scrub.ratio_at(main));
+            self.widget_runtime
+                .update_media_drag(scrub.ratio_at(phys_main));
             self.refresh_widgets();
             self.update_visuals();
             return;
@@ -166,7 +265,17 @@ impl DockState {
         if let Some(mut wdrag) = self.widget_drag {
             self.hide_preview_now();
             wdrag.current_x = main;
-            if !wdrag.active && (main - wdrag.origin_x).abs() >= DRAG_THRESHOLD_PX {
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            // A widget dragged off the Dock toward another surface moves along
+            // the cross axis, so either axis may cross the drag threshold.
+            if !wdrag.active
+                && ((main - wdrag.origin_x).abs() >= DRAG_THRESHOLD_PX
+                    || (cross - wdrag.origin_cross).abs() >= DRAG_THRESHOLD_PX)
+            {
                 wdrag.active = true;
                 self.hovered_widget = None;
                 self.hovered_widget_sub = None;
@@ -180,12 +289,39 @@ impl DockState {
                 self.hover_capture_id = None;
                 let _ = self.widget_runtime.hover.end_slider_capture(Instant::now());
             }
+            self.widget_drag = Some(wdrag);
             if wdrag.active {
-                self.widget_drag = Some(wdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.widget_drag = Some(wdrag);
+                if !widget_transfer::active()
+                    && let Some(widget_id) = self
+                        .widget_visuals
+                        .get(wdrag.from_index)
+                        .map(|widget| widget.id.clone())
+                {
+                    let mut point = POINT::default();
+                    let ghost = self.widget_ghost_frame(wdrag.from_index);
+                    let started = unsafe { GetCursorPos(&raw mut point) } != 0
+                        && ghost.is_some_and(|frame| {
+                            widget_transfer::begin(
+                                WidgetTransferSource {
+                                    widget_id,
+                                    surface: WidgetTransferSurface::Dock,
+                                    hwnd: self.hwnd,
+                                    display_key: self.monitor.settings_id().to_owned(),
+                                },
+                                point,
+                                &self.dcomp,
+                                frame,
+                            )
+                        });
+                    if !started {
+                        self.cancel_widget_or_stack_drag();
+                        self.finish_widget_pointer_capture();
+                        self.release_capture(CAP_LEFT);
+                        self.update_visuals();
+                        return;
+                    }
+                }
+                self.request_drag_frame();
             }
             return;
         }
@@ -207,10 +343,8 @@ impl DockState {
                 if self.pressed_tray_pin.is_some() {
                     let tray = self.right_widget_rects_dips().0;
                     self.hovered_tray_pin = self.hit_tray_pin(tray, mx, my);
-                } else {
-                    self.update_content_order_drag(main);
                 }
-                self.update_visuals();
+                self.request_drag_frame();
             }
             return;
         }
@@ -228,16 +362,17 @@ impl DockState {
                 self.cancel_widget_hover();
                 self.ensure_animation();
             }
+            self.stack_drag = Some(sdrag);
             if sdrag.active {
-                self.stack_drag = Some(sdrag);
-                self.update_content_order_drag(main);
-                self.update_visuals();
-            } else {
-                self.stack_drag = Some(sdrag);
+                self.request_drag_frame();
             }
             return;
         }
 
+        if self.edit.active() {
+            self.edit_move(mx, my);
+            return;
+        }
         let resize_edge = self.hit_resize_edge(mx, my);
         if resize_edge != self.hovered_resize {
             self.hovered_resize = resize_edge;
@@ -263,7 +398,7 @@ impl DockState {
 
         let over_scroll = self.hit_scroll_button(mx, my);
         if over_scroll != self.hovered_scroll {
-            let had_widget = self.hovered_widget.is_some();
+            let previous_widget = self.hovered_widget.clone();
             self.hovered_scroll = over_scroll;
             if over_scroll.is_some() {
                 self.hovered_shell = None;
@@ -277,8 +412,12 @@ impl DockState {
                 self.hover_mouse_x = None;
                 self.hovered_idx = None;
                 self.sync_preview_hover();
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    let pressed_widget = self.pressed_widget.clone();
+                    self.repaint_widget_interaction(
+                        previous_widget.as_deref(),
+                        pressed_widget.as_deref(),
+                    );
                 }
             }
             self.ensure_animation();
@@ -356,14 +495,18 @@ impl DockState {
                 || self.hovered_bin
                 || self.hovered_widget.is_some()
             {
-                let had_widget = self.hovered_widget.is_some();
+                let previous_widget = self.hovered_widget.clone();
                 self.hovered_tray = false;
                 self.hovered_tray_pin = None;
                 self.hovered_bin = false;
                 self.hovered_widget = None;
                 self.hovered_widget_sub = None;
-                if had_widget {
-                    self.refresh_widgets_throttled();
+                if previous_widget.is_some() {
+                    let pressed_widget = self.pressed_widget.clone();
+                    self.repaint_widget_interaction(
+                        previous_widget.as_deref(),
+                        pressed_widget.as_deref(),
+                    );
                     // Lets a chip that was open close again.
                     self.ensure_animation();
                 }
@@ -375,75 +518,89 @@ impl DockState {
             .iter()
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
             .copied();
-        let over_widget = over_widget_hit.map(|(id, _)| id);
-        let fit = self.widget_fit_scale();
+        let over_widget_index = over_widget_hit.map(|(index, _)| index);
+        let widget_hover_matches =
+            over_widget_index.map_or(self.hovered_widget.is_none(), |index| {
+                self.widget_visuals.get(index).is_some_and(|widget| {
+                    self.hovered_widget.as_deref() == Some(widget.id.as_str())
+                })
+            });
         let over_widget_sub = (!layout::is_vertical(effective_edge(&self.settings)))
             .then_some(over_widget_hit)
             .flatten()
-            .and_then(|(id, rc)| {
-                let rel_x = (mx - rc.0) / fit;
-                let w = ((rc.2 - rc.0) / fit).max(1.0);
+            .and_then(|(index, rc)| {
+                let id = self.widget_visuals.get(index)?.id.as_str();
+                let ((rel_x, _), (width, h)) = self.chip_point(rc, mx, my);
+                let width = width.max(1.0);
+                let Some(w) = self.chip_body_at(index, width, rel_x) else {
+                    return self
+                        .tail_action_at(index, width, rel_x)
+                        .map(TailAction::zone);
+                };
                 match id {
                     "media" => {
-                        let controls_l = w - 88.0;
-                        if rel_x < controls_l {
-                            None
-                        } else if rel_x < controls_l + 26.0 {
-                            Some(0)
-                        } else if rel_x < controls_l + 56.0 {
-                            Some(1)
-                        } else if rel_x < controls_l + 82.0 {
-                            Some(2)
-                        } else {
-                            Some(3)
-                        }
+                        let has_media = !self.widget_runtime.media_snapshot().title.is_empty();
+                        widgets::media_button_at(&self.settings, w, h.max(1.0), has_media, rel_x)
+                            .map(|(sub, _)| sub)
                     }
-                    // Wi-Fi and Bluetooth (each with a picker chevron), Night light and the
-                    // Control Center chevron (`5`).
-                    "quicksettings" => Some(layout::quick_settings_zone(rel_x, w)),
-                    "screenshot" => Some(crate::widgets::widget_screenshot::screenshot_chip_zone(
-                        rel_x, w,
-                    )),
-                    "focus" | "stopwatch" | "countdown" => {
-                        Some(if rel_x >= w - 36.0 { 1 } else { 0 })
-                    }
-                    "bluetoothbattery" => crate::widgets::bluetooth_tile_at(
+                    "quicksettings" => Some(layout::quick_settings_zone(
                         rel_x,
                         w,
+                        &self.settings.quick_settings_order(),
+                    )),
+                    "screenshot" => Some(opentaskbar_ui::chip_look::capture_zone(
+                        widgets::capture_look(&self.settings),
+                        rel_x,
+                        w,
+                    )),
+                    "bluetoothbattery" => {
                         self.widget_runtime
-                            .shown_bluetooth_device_names(&self.settings)
-                            .len(),
-                    ),
+                            .bluetooth_tile_at_for(&self.settings, rel_x, w)
+                    }
                     _ => None,
                 }
             });
+        let over_control = over_widget_hit.is_some_and(|(index, rc)| {
+            let (point, size) = self.chip_point(rc, mx, my);
+            self.on_chip_control(index, point, size)
+        });
+        let control_crossed = self.personal.set_over_control(over_control);
         if over_tray != self.hovered_tray
             || over_tray_pin != self.hovered_tray_pin
             || over_bin != self.hovered_bin
-            || over_widget != self.hovered_widget
+            || !widget_hover_matches
             || over_widget_sub != self.hovered_widget_sub
         {
+            let previous_widget = self.hovered_widget.clone();
             let widget_changed =
-                over_widget != self.hovered_widget || over_widget_sub != self.hovered_widget_sub;
+                !widget_hover_matches || over_widget_sub != self.hovered_widget_sub;
             self.hovered_tray = over_tray;
             self.hovered_tray_pin = over_tray_pin;
             self.hovered_bin = over_bin;
-            self.hovered_widget = over_widget;
+            self.hovered_widget = over_widget_index
+                .and_then(|index| self.widget_visuals.get(index).map(|wv| wv.id.clone()));
             self.hovered_widget_sub = over_widget_sub;
-            if over_tray || over_tray_pin.is_some() || over_bin || over_widget.is_some() {
+            if over_tray || over_tray_pin.is_some() || over_bin || over_widget_index.is_some() {
                 self.hovered_shell = None;
                 self.hover_mouse_x = None;
                 self.hovered_idx = None;
                 self.sync_preview_hover();
             }
             if widget_changed {
-                self.refresh_widgets();
+                let pressed_widget = self.pressed_widget.clone();
+                self.repaint_widget_interaction(
+                    previous_widget.as_deref(),
+                    pressed_widget.as_deref(),
+                );
             }
             self.ensure_animation();
             self.update_visuals();
         }
+        if control_crossed {
+            self.sync_chip_expand();
+        }
         self.sync_widget_hover(mx, my);
-        if over_tray || over_tray_pin.is_some() || over_bin || over_widget.is_some() {
+        if over_tray || over_tray_pin.is_some() || over_bin || over_widget_index.is_some() {
             return;
         }
 
@@ -454,14 +611,14 @@ impl DockState {
             }
             if self
                 .hover_mouse_x
-                .is_some_and(|prev| (prev - mx).abs() < 0.75)
+                .is_some_and(|prev| (prev - main).abs() < 0.75)
             {
                 return;
             }
             let prev_idx = self.hovered_idx;
             // Freeze the resting layout for this hover session (P0-3/P1-5).
             self.begin_hover_session();
-            self.hover_mouse_x = Some(mx);
+            self.hover_mouse_x = Some(main);
             self.update_hovered_index_from_mouse();
             if self.hovered_idx != prev_idx {
                 self.sync_preview_hover();
@@ -507,19 +664,20 @@ impl DockState {
         if self.slots.is_empty() {
             return None;
         }
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let main = self.logical_main_coordinate(axis, mx, my);
         app_slot_from_point(self.hit_test_dips(mx, my), self.slot_index_at(main))
     }
 
     /// Widget chip under a click point, using the same viewport-aware rect test
     /// as the down/up handlers (never the hover snapshot).
-    pub(crate) fn widget_at(&self, mx: f32, my: f32) -> Option<&'static str> {
+    pub(crate) fn widget_at(&self, mx: f32, my: f32) -> Option<String> {
         let sm = self.live_scroll_metrics();
         let (_, _, wrects) = self.right_widget_rects_dips();
         wrects
             .into_iter()
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
-            .map(|(id, _)| id)
+            .and_then(|(index, _)| self.widget_visuals.get(index).map(|wv| wv.id.clone()))
     }
 
     pub(crate) fn has_active_hover(&self) -> bool {
@@ -543,7 +701,9 @@ impl DockState {
             return false;
         };
         let top = unsafe { WindowFromPoint(pt) } as usize;
-        if top == 0 || top == self.hwnd {
+        // Pooled accessible children belong to this dock; they must never
+        // read as a foreign window covering it.
+        if top == 0 || top == self.hwnd || self.accessible.borrow().owns_window(top) {
             return false;
         }
         let over_preview = self
@@ -567,11 +727,20 @@ impl DockState {
         }
         // A menu/popup/window covering the dock means the pointer is no longer
         // on the dock even if it is inside its rect: decay the magnification.
-        if self.has_active_hover()
-            && (self.is_cursor_covered_by_other_window() || !self.is_cursor_over_dock_hit_area())
-        {
-            self.handle_mouse_leave();
-        } else if (self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)
+        // A leave notification swallowed by the modal loop must be recovered
+        // here, otherwise `tracking_mouse` pins auto-hide open forever.
+        let pointer_elsewhere =
+            self.is_cursor_covered_by_other_window() || !self.is_cursor_over_dock_hit_area();
+        match layout::reconcile_pointer_action(
+            self.has_active_hover(),
+            self.tracking_mouse,
+            pointer_elsewhere,
+        ) {
+            layout::PointerReconcile::Leave => self.handle_mouse_leave(),
+            layout::PointerReconcile::RearmTracking => self.register_mouse_leave(),
+            layout::PointerReconcile::None => {}
+        }
+        if (self.slots.iter().any(|s| (s.scale - 1.0).abs() > 0.004)
             || self.shell_scales.iter().any(|s| (s - 1.0).abs() > 0.004)
             || (self.bin_hover_scale - 1.0).abs() > 0.004
             || self
@@ -585,6 +754,7 @@ impl DockState {
     }
 
     pub(crate) fn handle_mouse_leave(&mut self) {
+        self.last_dock_scroll_at = None;
         self.tracking_mouse = false;
         self.pointer_over_content = false;
         // A later re-entry must not read a direction from this hover's samples.
@@ -593,12 +763,14 @@ impl DockState {
         self.last_mouse_move = None;
         // A slider capture keeps the panel open; `on_leave` is a no-op while captured.
         self.cancel_widget_hover();
+        self.edit_mouse_leave();
         if self.interaction_locked() {
             return;
         }
         self.hover_mouse_x = None;
         self.hovered_idx = None;
-        let had_widget = self.hovered_widget.is_some() || self.pressed_widget.is_some();
+        let previous_widget = self.hovered_widget.clone();
+        let previous_press = self.pressed_widget.clone();
         self.hovered_shell = None;
         self.hovered_tray = false;
         self.hovered_tray_pin = None;
@@ -620,8 +792,8 @@ impl DockState {
         self.pressed_scroll = None;
         self.scroll_pan = None;
         self.pressed_idx = None;
-        if had_widget {
-            self.refresh_widgets();
+        if previous_widget.is_some() || previous_press.is_some() {
+            self.repaint_widget_interaction(previous_widget.as_deref(), previous_press.as_deref());
         }
         self.schedule_preview_hide();
         self.evaluate_auto_hide();
@@ -643,7 +815,7 @@ impl DockState {
     }
 
     /// Pointer-down snapshot for a shell button. The Start decision also folds
-    /// in WS-3's `was_open_at_press(now)`, which attributes a cloak that landed
+    /// in The `was_open_at_press(now)`, which attributes a cloak that landed
     /// immediately before the click to the same gesture.
     pub(crate) fn press_shell_button(&mut self, shell: ShellButton) {
         use crate::platform::start_menu_state;
@@ -653,8 +825,7 @@ impl DockState {
                 && self.settings.start_action == StartButtonAction::Launcher);
         if is_search_press {
             start_menu_state::note_search_press(now);
-            let was_open = start_menu_state::search_is_open()
-                || start_menu_state::search_was_open_at_press(now);
+            let was_open = self.search_open_on_this_dock(now);
             self.pressed_shell_search_was_open = was_open;
             if !was_open {
                 let foreground = unsafe { GetForegroundWindow() } as usize;
@@ -703,12 +874,23 @@ impl DockState {
         self.hide_preview_now();
         // Remember the real app under the flyout before any modal takes focus.
         let foreground = unsafe { GetForegroundWindow() } as usize;
-        self.flyout_focus_return =
-            restore_target_for_press(foreground, 0, self.hwnd).max(self.start_restore_hwnd);
+        let target = restore_target_for_press(
+            foreground,
+            crate::platform::start_menu_state::start_window(),
+            self.hwnd,
+        );
+        self.flyout_focus_return = if target == 0 {
+            self.start_restore_hwnd
+        } else {
+            target
+        };
         self.note_external_foreground();
         acquire_capture(self.hwnd as HWND, CAP_LEFT);
+        if self.edit_down(mx, my) {
+            return;
+        }
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        let main = axis.main_coordinate(mx, my);
+        let main = self.logical_main_coordinate(axis, mx, my);
         if let Some(edge) = self.hit_resize_edge(mx, my) {
             let mut pt = POINT { x: 0, y: 0 };
             unsafe {
@@ -778,26 +960,36 @@ impl DockState {
             self.update_visuals();
             return;
         }
-        if let Some((wid, rc)) = wrects
+        if let Some((widget_index, rc)) = wrects
             .iter()
             .find(|(_, rc)| self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my))
             .copied()
         {
+            let Some(wid) = self
+                .widget_visuals
+                .get(widget_index)
+                .map(|wv| wv.id.clone())
+            else {
+                return;
+            };
             let (main_start, main_end) = axis.main_span(rc);
-            if wid == "media" && self.begin_media_scrub(rc, mx, my) {
+            if wid == "media" && self.begin_media_scrub(widget_index, rc, mx, my) {
                 return;
             }
-            self.pressed_widget = Some(wid);
-            if let Some(from_index) = self.widget_visuals.iter().position(|wv| wv.id == wid) {
-                self.widget_drag = Some(WidgetDragState {
-                    origin_x: main,
-                    current_x: main,
-                    grab_offset_x: main - (main_start + main_end) * 0.5,
-                    active: false,
-                    from_index,
-                });
-                self.begin_content_order_drag(layout::ContentItem::Widget(from_index), main);
-            }
+            self.pressed_widget = Some(wid.clone());
+            self.widget_drag = Some(WidgetDragState {
+                origin_x: main,
+                origin_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                    mx
+                } else {
+                    my
+                },
+                current_x: main,
+                grab_offset_x: main - (main_start + main_end) * 0.5,
+                active: false,
+                from_index: widget_index,
+            });
+            self.begin_content_order_drag(layout::ContentItem::Widget(widget_index), main);
             // Explicit click wins over the post-flyout suppression window.
             self.widget_runtime.hover.clear_suppression();
             // Hold the coordinator in `Captured` for the duration of the press so a
@@ -805,8 +997,8 @@ impl DockState {
             let slider_id = u32::from(self.hovered_widget_sub.unwrap_or(0)) + 1;
             self.widget_runtime
                 .hover
-                .begin_slider_capture(wid, slider_id);
-            self.hover_capture_id = Some(wid.to_owned());
+                .begin_slider_capture(wid.as_str(), slider_id);
+            self.hover_capture_id = Some(wid);
             self.refresh_widgets_throttled();
             self.update_visuals();
             return;
@@ -818,9 +1010,16 @@ impl DockState {
             self.drag = Some(DragState {
                 idx,
                 start_x: main,
+                start_cross: if layout::is_vertical(effective_edge(&self.settings)) {
+                    mx
+                } else {
+                    my
+                },
                 current_x: main,
                 grab_offset_x: main - center,
                 active: false,
+                ghost_external: false,
+                shift_at_press: win32::is_shift_down(),
                 merge_candidate: None,
                 merge_target: None,
             });
@@ -847,23 +1046,40 @@ impl DockState {
         self.begin_content_order_drag(layout::ContentItem::Tray, main);
     }
 
-    /// Search button toggle: a press that found Search open dismisses it and
-    /// returns focus instead of letting Windows' light-dismiss reopen Search.
+    fn search_open_on_this_dock(&self, now: Instant) -> bool {
+        use crate::platform::start_menu_state;
+        let hwnd = opentaskbar_shell::flyout_reposition::find_search_window()
+            .unwrap_or_else(start_menu_state::search_window);
+        hwnd != 0
+            && win32::is_window_on_monitor(hwnd, self.monitor.handle)
+            && (start_menu_state::search_is_open()
+                || start_menu_state::search_was_open_at_press(now))
+    }
+
+    /// Keep light-dismiss tied to the display where the press started.
     pub(crate) fn toggle_search_menu(&mut self) {
         use crate::platform::start_menu_state;
-        let now = Instant::now();
-        let was_open =
-            self.pressed_shell_search_was_open || start_menu_state::search_was_open_at_press(now);
-        self.pressed_shell_search_was_open = false;
+        let was_open = std::mem::take(&mut self.pressed_shell_search_was_open)
+            || self.search_open_on_this_dock(Instant::now());
         if was_open {
             let hwnd = opentaskbar_shell::flyout_reposition::find_search_window()
                 .unwrap_or_else(start_menu_state::search_window);
-            if hwnd != 0 {
-                let _ = opentaskbar_shell::flyout_reposition::close_search(hwnd);
+            if hwnd != 0 && !win32::is_window_on_monitor(hwnd, self.monitor.handle) {
+                return;
+            }
+            opentaskbar_shell::taskbar::cancel_search_open();
+            if hwnd != 0 && !opentaskbar_shell::flyout_reposition::close_search(hwnd) {
+                return;
             }
             start_menu_state::reset_search();
             restore_app_foreground(self.start_restore_hwnd, hwnd);
             return;
+        }
+        // The queued refresh runs after this handler. The cached Search host
+        // needs the current button cell before the opening chord is sent.
+        let anchor = self.shell_button_screen_anchor(ShellButton::Search);
+        if anchor_is_valid(anchor) {
+            publish_shell_button_anchor(self.hwnd, FlyoutKind::Search, anchor);
         }
         self.request_flyout_anchor(FlyoutKind::Search);
         // Pre-position the cloaked Search window (it persists between
@@ -900,7 +1116,7 @@ impl DockState {
             return;
         }
         self.start_toggle_last = Some(now);
-        // WS-3's was_open_at_press folds a cloak that landed immediately before
+        // The was_open_at_press folds a cloak that landed immediately before
         // the click into the down snapshot; a live re-query here would turn a
         // dismiss into a reopen after the cloak.
         let was_open =
@@ -961,12 +1177,83 @@ impl DockState {
         self.pressed_shell_start_was_open = false;
     }
 
+    fn finish_widget_surface_transfer(&mut self) -> bool {
+        let Some(source) = widget_transfer::source() else {
+            return false;
+        };
+        if source.surface != WidgetTransferSurface::Dock || source.hwnd != self.hwnd {
+            return false;
+        }
+        let Some(point) = drag_input::drop_point().or_else(|| {
+            let mut point = POINT::default();
+            // SAFETY: GetCursorPos writes the current physical screen point to a local value.
+            (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)
+        }) else {
+            widget_transfer::cancel();
+            self.cancel_widget_or_stack_drag();
+            self.finish_widget_pointer_capture();
+            self.release_capture(CAP_LEFT);
+            self.update_visuals();
+            return true;
+        };
+        let target = widget_transfer::target_at(point);
+        if target.as_ref().is_some_and(|target| {
+            target.surface == WidgetTransferSurface::Dock && target.hwnd == self.hwnd
+        }) {
+            // Same-surface reorder continues through the established content
+            // order state machine below.
+            widget_transfer::cancel();
+            return false;
+        }
+
+        let drop = widget_transfer::finish(point);
+        let previous_settings = self.settings.clone();
+        let changed = drop.as_ref().is_some_and(|drop| {
+            widget_transfer::apply_drop(&mut self.settings, &self.settings_baseline, drop)
+        });
+        self.widget_drag.take();
+        self.pressed_widget = None;
+        self.cancel_content_order_drag();
+        self.finish_widget_pointer_capture();
+        self.release_capture(CAP_LEFT);
+        if changed {
+            if let Err(error) = self.save_settings_change(&settings::settings_path()) {
+                self.settings = previous_settings;
+                opentaskbar_core::log::error(format!(
+                    "Could not save cross-surface widget drop: {error}"
+                ));
+            } else {
+                self.reload_settings_live();
+                if self.reload_msg != 0 {
+                    unsafe {
+                        let _ = PostMessageW(HWND_BROADCAST, self.reload_msg, self.hwnd, 0);
+                    }
+                }
+            }
+        }
+        self.update_visuals();
+        true
+    }
+
     pub(crate) fn handle_lbutton_up(&mut self, mx: f32, my: f32) {
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        if self.edit_up(mx, my) {
+            return;
+        }
+        if widget_transfer::active()
+            && widget_transfer::source().is_some_and(|source| {
+                source.surface == WidgetTransferSurface::Dock && source.hwnd == self.hwnd
+            })
+            && self.finish_widget_surface_transfer()
+        {
+            return;
+        }
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let phys_main = axis.main_coordinate(mx, my);
+        let main = self.logical_main_coordinate(axis, mx, my);
         if let Some(scrub) = self.media_scrub.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             self.widget_runtime
-                .finish_media_drag(Some(scrub.ratio_at(main)));
+                .finish_media_drag(Some(scrub.ratio_at(phys_main)));
             self.refresh_widgets();
             self.update_visuals();
             return;
@@ -989,7 +1276,7 @@ impl DockState {
             || self.pressed_widget.is_some()
             || self.pressed_idx.is_some();
         if self.resize_drag.take().is_some() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if let Err(error) = self.save_settings_change(&settings::settings_path()) {
                 opentaskbar_core::log::error(format!("Could not save dock size: {error}"));
             }
@@ -998,7 +1285,7 @@ impl DockState {
             return;
         }
         if let Some(is_next) = self.pressed_scroll.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if self.hit_scroll_button(mx, my) == Some(is_next) {
                 self.scroll_by_step(is_next);
             }
@@ -1008,7 +1295,7 @@ impl DockState {
         // Shell buttons are resolved before widgets/tray so a trailing Start
         // button cannot be swallowed by an overlapping widget chip.
         if let Some(shell) = self.pressed_shell.take() {
-            release_capture(CAP_LEFT);
+            self.release_capture(CAP_LEFT);
             if self.animations_effective() {
                 let i = shell.index();
                 self.shell_press_scales[i] = self.shell_press_scales[i].min(0.92);
@@ -1017,14 +1304,7 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
             if self.hit_shell_button(mx, my) == Some(shell) {
-                // Re-publish the resting-layout anchors so the Start/Search flyout
-                // lands on the button even if the strip was magnified (P1-7).
-                self.refresh_shell_button_anchors();
-                match shell {
-                    ShellButton::Start => self.toggle_start_menu(false),
-                    ShellButton::Search => self.toggle_search_menu(),
-                    ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
-                }
+                self.invoke_shell_button(shell);
             }
             return;
         }
@@ -1037,17 +1317,22 @@ impl DockState {
             self.update_content_order_drag(main);
         }
         if self.drag.is_some_and(|drag| drag.active) {
-            self.update_drag(main);
+            let cross = if layout::is_vertical(effective_edge(&self.settings)) {
+                mx
+            } else {
+                my
+            };
+            self.update_drag(main, cross);
         }
         let sdrag = self.stack_drag.take();
         let pressed_stack = self.pressed_stack.take();
         let wdrag = self.widget_drag.take();
         let pressed_widget = self.pressed_widget.take();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         if let Some(sdrag) = sdrag
             && sdrag.active
         {
-            self.finish_content_order_drag(main - sdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -1079,7 +1364,7 @@ impl DockState {
                         self.set_background_pin(&path, false);
                     }
                 } else {
-                    self.finish_content_order_drag(main - tdrag.grab_offset_x);
+                    self.finish_content_order_drag();
                 }
                 self.update_visuals();
                 return;
@@ -1139,7 +1424,7 @@ impl DockState {
             self.ensure_animation();
             self.update_visuals();
             if clicked {
-                pins::launch("shell:RecycleBinFolder".to_owned());
+                self.launch_app_on_dock("shell:RecycleBinFolder".to_owned(), None, false);
             }
             return;
         }
@@ -1150,7 +1435,7 @@ impl DockState {
                 wv.set_chip_opacity(1.0);
                 wv.bg.hide();
             }
-            self.finish_content_order_drag(main - wdrag.grab_offset_x);
+            self.finish_content_order_drag();
             self.update_visuals();
             return;
         }
@@ -1158,15 +1443,19 @@ impl DockState {
             self.cancel_content_order_drag();
         }
         if let Some(wid) = pressed_widget {
-            let stopped_blink = self.clear_ai_reset_alert(wid);
+            let stopped_blink = self.clear_ai_reset_alert(&wid);
             self.update_visuals();
             // The click that stops the reset blink acknowledges it; it must not
             // also bring Claude to the front.
-            if stopped_blink && widgets::telemetry::chip_click_opens_claude(wid, &self.settings) {
+            if stopped_blink && widgets::telemetry::chip_click_opens_claude(&wid, &self.settings) {
                 return;
             }
             // The click that merely dismisses a flyout must not re-open it.
-            if self.widget_runtime.hover.is_suppressed(wid, Instant::now()) {
+            if self
+                .widget_runtime
+                .hover
+                .is_suppressed(&wid, Instant::now())
+            {
                 self.widget_runtime.hover.clear_suppression();
                 if self.flyout_focus_return != 0 {
                     restore_app_foreground(self.flyout_focus_return, 0);
@@ -1174,14 +1463,29 @@ impl DockState {
                 }
                 return;
             }
-            if let Some((_, rc)) = wrects.iter().find(|(id, rc)| {
-                *id == wid && self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my)
+            if let Some((index, rc)) = wrects.iter().find(|(index, rc)| {
+                self.widget_visuals
+                    .get(*index)
+                    .is_some_and(|widget| widget.id == wid.as_str())
+                    && self.hit_rect_in_dock_viewport(&sm, Some(*rc), mx, my)
             }) {
-                let fit = self.widget_fit_scale();
-                let rel_x = (mx - rc.0) / fit;
-                let width = ((rc.2 - rc.0) / fit).max(1.0);
+                let ((rel_x, rel_y), (full_width, height)) = self.chip_point(*rc, mx, my);
+                let (full_width, height) = (full_width.max(1.0), height.max(1.0));
+                let width = self.chip_body_dips(*index, full_width);
+                let on_details = self.chip_body_at(*index, full_width, rel_x).is_none();
+                let vertical = layout::is_vertical(effective_edge(&self.settings));
                 // N6: the Media chip's album art cycles between SMTC sessions.
-                if dynamic_island::media_album_art_hit(wid, rel_x, (rc.3 - rc.1) / fit) {
+                if wid == "media"
+                    && !vertical
+                    && !on_details
+                    && widgets::media_art_at(
+                        &self.settings,
+                        &self.widget_runtime.media_snapshot(),
+                        width,
+                        height,
+                        rel_x,
+                    )
+                {
                     dynamic_island::cycle_media_session_async();
                     self.refresh_widgets_throttled();
                     self.update_visuals();
@@ -1195,14 +1499,55 @@ impl DockState {
                     self.hide_tooltip_for_flyout();
                     self.flyout_focus_return = 0;
                 }
-                let rel_x = layout::widget_direct_click_x(
-                    wid,
-                    rel_x,
-                    layout::is_vertical(effective_edge(&self.settings)),
-                );
-                let outcome =
-                    self.widget_runtime
-                        .handle_direct_click(wid, rel_x, width, &mut self.settings);
+                let tail_action = self.tail_action_at(*index, full_width, rel_x);
+                let outcome = if let Some(action) = tail_action {
+                    self.press_tail_action(&wid, action)
+                } else if wid == "screenshot" && on_details {
+                    // The name of the last capture is not a button.
+                    widgets::DirectClickOutcome::Handled
+                } else if wid == "awake" {
+                    if vertical {
+                        widgets::DirectClickOutcome::OpenFlyout
+                    } else {
+                        self.widget_runtime.handle_awake_click(
+                            rel_x,
+                            rel_y,
+                            width,
+                            height,
+                            &self.settings,
+                        )
+                    }
+                } else if wid == "media" {
+                    if vertical {
+                        self.widget_runtime.handle_vertical_media_click(
+                            rel_x,
+                            width,
+                            &self.settings,
+                        )
+                    } else if on_details {
+                        // Like the title: no button, no flyout.
+                        widgets::DirectClickOutcome::Handled
+                    } else {
+                        self.widget_runtime
+                            .handle_media_click(rel_x, width, height, &self.settings)
+                    }
+                } else {
+                    let rel_x = if wid == "screenshot" && !vertical {
+                        layout::screenshot_click_x(
+                            widgets::capture_look(&self.settings),
+                            rel_x,
+                            width,
+                        )
+                    } else {
+                        rel_x
+                    };
+                    self.widget_runtime.handle_direct_click(
+                        wid.as_str(),
+                        rel_x,
+                        width,
+                        &mut self.settings,
+                    )
+                };
                 match outcome {
                     widgets::DirectClickOutcome::SettingsChanged => {
                         if let Err(error) = self.save_settings_change(&settings::settings_path()) {
@@ -1213,35 +1558,15 @@ impl DockState {
                         self.reload_settings_live();
                     }
                     widgets::DirectClickOutcome::Handled => {
-                        // A Quick Settings toggle (mute, night light…) repaints at once;
-                        // the throttle would keep the old state until the next refresh.
-                        if wid == "quicksettings" {
-                            let _ = self.refresh_widgets();
-                            self.tooltip_cache = None;
-                        } else {
-                            self.refresh_widgets_throttled();
-                        }
+                        let _ = self.refresh_widgets();
                         self.update_visuals();
                     }
                     widgets::DirectClickOutcome::Failed => {
                         self.update_visuals();
                     }
-                    widgets::DirectClickOutcome::OpenFlyout
-                    | widgets::DirectClickOutcome::OpenNetworkFlyout(_) => {
+                    widgets::DirectClickOutcome::OpenFlyout => {
                         crate::ui::flyout::set_next_hover_anchor(None);
-                        let flyout_id = match outcome {
-                            widgets::DirectClickOutcome::OpenNetworkFlyout(
-                                widgets::NetworkPickerFocus::Wifi,
-                            ) => "quicknetworkwifi",
-                            widgets::DirectClickOutcome::OpenNetworkFlyout(
-                                widgets::NetworkPickerFocus::Bluetooth,
-                            ) => "quicknetworkbt",
-                            widgets::DirectClickOutcome::OpenNetworkFlyout(
-                                widgets::NetworkPickerFocus::Audio,
-                            ) => "quickaudio",
-                            _ => wid,
-                        };
-                        let changed = self.open_widget_flyout_at(flyout_id, *rc);
+                        let changed = self.open_widget_flyout_at(wid.as_str(), *rc);
                         if changed {
                             if let Err(error) =
                                 self.save_settings_change(&settings::settings_path())
@@ -1252,7 +1577,7 @@ impl DockState {
                             }
                             self.reload_settings_live();
                         } else {
-                            self.refresh_widgets_throttled();
+                            let _ = self.refresh_widgets();
                             self.update_visuals();
                         }
                     }
@@ -1260,6 +1585,11 @@ impl DockState {
             }
             return;
         }
+        // The hook can deliver the release after Shift has already gone up.
+        // Only the originating dock's matching app press can carry that intent.
+        let shift_pressed = self.drag.is_some_and(|drag| {
+            !drag.active && drag.shift_at_press && self.pressed_idx == Some(drag.idx)
+        });
         let was_drag = self.finish_drag();
         // Re-hit-test on release like every other target: a modal, a slot list
         // refresh or an auto-hide slide can invalidate the press snapshot, while
@@ -1278,8 +1608,9 @@ impl DockState {
             && let Some(slot) = self.slots.get_mut(idx)
         {
             let group_index = slot.group_index;
-            let shift = win32::is_shift_down();
-            let ctrl = win32::is_ctrl_down();
+            let shift_down = win32::is_shift_down();
+            let shift = shift_pressed || shift_down;
+            let ctrl = shift_down && win32::is_ctrl_down();
             let hwnds = slot.hwnds();
             let launch_path = slot.launch_path.clone();
             let identities: Vec<(usize, u32)> =
@@ -1317,10 +1648,24 @@ impl DockState {
             // Multi-window clicks activate/cycle the app's windows directly.
             // Shift+click keeps the classic "launch a new instance" behaviour.
             if shift || !self.activate_dock_windows(idx, &identities) {
-                pins::launch_app(launch_path, hwnds.first().copied(), ctrl && shift);
+                self.launch_app_on_dock(launch_path, hwnds.first().copied(), ctrl);
             }
         } else {
             self.update_visuals();
+        }
+    }
+
+    /// Runs a shell button's action for the pointer path and for accessible
+    /// invocation. Re-publishes the resting-layout anchors first so the
+    /// Start/Search flyout lands on the button even if the strip was magnified
+    /// (P1-7). Kept next to `handle_lbutton_up` so both callers share one
+    /// action table.
+    pub(crate) fn invoke_shell_button(&mut self, shell: ShellButton) {
+        self.refresh_shell_button_anchors();
+        match shell {
+            ShellButton::Start => self.toggle_start_menu(false),
+            ShellButton::Search => self.toggle_search_menu(),
+            ShellButton::TaskView => opentaskbar_shell::taskbar::open_task_view(),
         }
     }
 
@@ -1380,6 +1725,9 @@ impl DockState {
             )
         };
         self.hover_flyout_open = false;
+        // Restore all wake sources after the tray flyout nested loop overwrote
+        // TIMER_SCHEDULER with WakeBatch::only(WakeSource::Poll).
+        self.arm_wake_timer();
         for (path, pinned) in pin_changes {
             self.set_background_pin(&path, pinned);
         }
@@ -1403,7 +1751,8 @@ impl DockState {
         if self.pressed_middle_tray_pin.is_some() {
             return;
         }
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let main = self.logical_main_coordinate(axis, mx, my);
         if has_scroll_overflow(self.live_scroll_metrics().max_scroll) {
             self.scroll_pan = Some((main, self.scroll_offset, false));
         }
@@ -1411,7 +1760,7 @@ impl DockState {
 
     pub(crate) fn handle_mbutton_up(&mut self, mx: f32, my: f32) {
         self.hide_preview_now();
-        release_capture(CAP_MIDDLE);
+        self.release_capture(CAP_MIDDLE);
         if let Some(path) = self.pressed_middle_tray_pin.take() {
             let tray = self.right_widget_rects_dips().0;
             if self
@@ -1438,7 +1787,7 @@ impl DockState {
         // Re-hit-test at the release coordinates and act only on the item
         // the press actually landed on.
         let released = self.middle_target_at(mx, my);
-        if !middle_press_matches(pressed, released) {
+        if !middle_press_matches(pressed.clone(), released.clone()) {
             return;
         }
         match released {
@@ -1449,7 +1798,9 @@ impl DockState {
             }
             // Widget chips own their middle click (mute, play/pause, lap, refresh, ...).
             Some(MiddlePressTarget::Widget(wid))
-                if self.widget_runtime.handle_middle_click(wid, &self.settings) =>
+                if self
+                    .widget_runtime
+                    .handle_middle_click(&wid, &self.settings) =>
             {
                 let _ = self.refresh_widgets();
                 self.tooltip_cache = None;
@@ -1469,7 +1820,7 @@ impl DockState {
                             let launch_path = slot.launch_path.clone();
                             let window = slot.windows.first().map(|window| window.hwnd);
                             self.ensure_animation();
-                            pins::launch_app(launch_path, window, false);
+                            self.launch_app_on_dock(launch_path, window, false);
                         }
                         MiddleClickAction::CloseWindow => {
                             // A group slot combines several apps' windows;
@@ -1500,7 +1851,7 @@ impl DockState {
 
     /// Widget chip under `(mx, my)` for wheel routing. Uses the full pill height
     /// (no 6 DIP top/bottom dead band like the hover/click rects).
-    pub(crate) fn wheel_widget_at(&self, mx: f32, my: f32) -> Option<&'static str> {
+    pub(crate) fn wheel_widget_at(&self, mx: f32, my: f32) -> Option<String> {
         let (pill_left, pill_top, pill_w, pill_h) = self.live_pill_geometry();
         let pill = (pill_left, pill_top, pill_left + pill_w, pill_top + pill_h);
         let axis = layout::axis_for_edge(effective_edge(&self.settings));
@@ -1514,7 +1865,12 @@ impl DockState {
             return None;
         }
         let sm = self.live_scroll_metrics();
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        let main = self.logical_main_coordinate(axis, mx, my);
+        let (mx, my) = if layout::rtl_horizontal(axis) {
+            (main, my)
+        } else {
+            (mx, my)
+        };
         if main < sm.vp_left || main > sm.vp_right {
             return None;
         }
@@ -1522,39 +1878,68 @@ impl DockState {
         rects
             .into_iter()
             .find(|(_, (l, t, r, b))| mx >= *l && mx <= *r && my >= *t && my <= *b)
-            .map(|(id, _)| id)
+            .and_then(|(index, _)| self.widget_visuals.get(index).map(|wv| wv.id.clone()))
     }
 
-    /// Starts a seek drag when a press lands on the Media chip's timeline row of a seekable item.
-    fn begin_media_scrub(&mut self, rc: (f32, f32, f32, f32), mx: f32, my: f32) -> bool {
-        let axis = layout::axis_for_edge(effective_edge(&self.settings));
-        if axis == layout::DockAxis::Vertical {
+    /// Whether `(mx, my)` is over the volume icon of a horizontal Quick Settings chip.
+    fn quick_settings_volume_at(&self, mx: f32, my: f32) -> bool {
+        use opentaskbar_core::settings::QuickSettingsGroup;
+        let order = self.settings.quick_settings_order();
+        if layout::is_vertical(effective_edge(&self.settings))
+            || !order.contains(&QuickSettingsGroup::Volume)
+        {
             return false;
         }
-        let fit = self.widget_fit_scale();
-        let (width, height) = ((rc.2 - rc.0) / fit, (rc.3 - rc.1) / fit);
-        let snap = self.widget_runtime.media_snapshot();
-        let duration = snap.effective_duration_secs_f64().round().max(0.0) as u64;
-        let elapsed = (snap.position_secs).min(duration);
-        let Some(bar) = widgets::media_chip_seek_bar(
-            width,
-            height,
-            &widgets::media_ext::format_clock(elapsed),
-            &widgets::media_ext::format_clock(duration),
-            (mx - rc.0) / fit,
-            (my - rc.1) / fit,
+        let sm = self.live_scroll_metrics();
+        let (_, _, rects) = self.right_widget_rects_dips();
+        let Some((index, rect)) = rects.into_iter().find(|(index, rect)| {
+            self.widget_visuals
+                .get(*index)
+                .is_some_and(|widget| registry::canonical_widget_id(&widget.id) == "quicksettings")
+                && self.hit_rect_in_dock_viewport(&sm, Some(*rect), mx, my)
+        }) else {
+            return false;
+        };
+        let ((x, _), (width, _)) = self.chip_point(rect, mx, my);
+        self.chip_body_at(index, width.max(1.0), x)
+            .is_some_and(|body| {
+                layout::quick_settings_zone(x, body, &order) == QuickSettingsGroup::Volume as u8
+            })
+    }
+
+    /// Pointer position on the chip in logical `rect` and the chip's size, in chip DIPs.
+    fn chip_point(&self, rect: DipRect, mx: f32, my: f32) -> ((f32, f32), (f32, f32)) {
+        layout::chip_point_for(
+            layout::axis_for_edge(effective_edge(&self.settings)),
+            opentaskbar_ui::direction::direction(),
+            self.live_pill_main_span(),
+            rect,
+            self.widget_fit_scale(),
+            (mx, my),
+        )
+    }
+
+    /// Starts a seek drag when a press lands on the Media chip's timeline of a seekable item.
+    fn begin_media_scrub(&mut self, index: usize, rect: DipRect, mx: f32, my: f32) -> bool {
+        if layout::is_vertical(effective_edge(&self.settings)) {
+            return false;
+        }
+        let (point, (width, height)) = self.chip_point(rect, mx, my);
+        let Some(bar) = widgets::media_seek_bar_at(
+            &self.settings,
+            &self.widget_runtime.media_snapshot(),
+            (self.chip_body_dips(index, width), height),
+            point,
         ) else {
             return false;
         };
+        let fit = self.widget_fit_scale();
         let scrub = MediaScrubState {
-            chip_main_start: axis.main_coordinate(rc.0, rc.1),
+            chip_main_start: mx - point.0 * fit,
             fit,
             bar,
         };
-        if !self
-            .widget_runtime
-            .begin_media_drag(scrub.ratio_at(axis.main_coordinate(mx, my)))
-        {
+        if !self.widget_runtime.begin_media_drag(scrub.ratio_at(mx)) {
             return false;
         }
         self.media_scrub = Some(scrub);
@@ -1567,7 +1952,13 @@ impl DockState {
     /// Cancels an active or armed widget/folder-stack drag (`WM_CAPTURECHANGED` / `Esc`),
     /// restoring the dragged visual opacity and landing highlight without modifying order.
     pub(crate) fn cancel_widget_or_stack_drag(&mut self) -> bool {
+        self.end_app_drag_ghost();
+        self.cancel_edit_press();
         let mut cancelled = false;
+        if widget_transfer::source().is_some_and(|source| source.hwnd == self.hwnd) {
+            widget_transfer::cancel();
+            cancelled = true;
+        }
         if self.media_scrub.take().is_some() {
             self.widget_runtime.cancel_media_drag();
             self.refresh_widgets();
@@ -1609,7 +2000,8 @@ impl DockState {
 
     /// True when any dock item gesture is active or merely armed by a press.
     pub(crate) fn any_drag_active(&self) -> bool {
-        self.drag.is_some()
+        self.edit.control_pressed()
+            || self.drag.is_some()
             || self.widget_drag.is_some()
             || self.stack_drag.is_some()
             || self.tray_drag.is_some()
@@ -1621,7 +2013,7 @@ impl DockState {
     /// True when a pointer gesture (drag, scrub or scroll-pan) is in progress;
     /// the dock must stay visible and interactive while it runs.
     pub(crate) fn interaction_locked(&self) -> bool {
-        self.any_drag_active() || self.scroll_pan.is_some()
+        self.edit.active() || self.any_drag_active() || self.scroll_pan.is_some()
     }
 
     /// Marks the follow-up release of an Escape-cancelled gesture to be swallowed.
@@ -1663,8 +2055,9 @@ impl DockState {
         self.pressed_middle = None;
         self.pressed_shell_start_was_open = false;
         self.pressed_shell_search_was_open = false;
+        drag_input::cancel(self.hwnd);
         self.latch_escape_release();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         self.ensure_animation();
         self.update_visuals();
         self.reconcile_pointer_after_interaction();
@@ -1698,34 +2091,8 @@ impl DockState {
         self.apply_volume_wheel_step(delta, widgets::volume_wheel_step(&self.settings));
     }
 
-    /// Whether `(mx, my)` is over the volume control of a horizontal Quick Settings chip.
-    fn quick_settings_volume_at(&self, mx: f32, my: f32) -> bool {
-        if layout::is_vertical(effective_edge(&self.settings)) {
-            return false;
-        }
-        let (_, _, rects) = self.right_widget_rects_dips();
-        let Some((_, rc)) = rects.into_iter().find(|(id, (l, t, r, b))| {
-            registry::canonical_widget_id(id) == "quicksettings"
-                && mx >= *l
-                && mx <= *r
-                && my >= *t
-                && my <= *b
-        }) else {
-            return false;
-        };
-        let fit = self.widget_fit_scale();
-        let items = layout::quick_chip_items();
-        let zone = layout::quick_settings_zone_for(
-            &items,
-            (mx - rc.0) / fit,
-            ((rc.2 - rc.0) / fit).max(1.0),
-        );
-        zone != layout::QUICK_SETTINGS_PANEL_ZONE
-            && items.get(usize::from(zone / 2)) == Some(&layout::QuickChipItem::Volume)
-    }
-
     /// [`Self::apply_volume_wheel`] with an explicit step in percent.
-    pub(crate) fn apply_volume_wheel_step(&mut self, delta: i16, step_pct: u32) {
+    fn apply_volume_wheel_step(&mut self, delta: i16, step_pct: u32) {
         self.widget_runtime
             .adjust_volume_wheel(i32::from(delta), step_pct);
         if self.settings.dynamic_island_enable
@@ -1766,16 +2133,26 @@ impl DockState {
         if delta == 0 {
             return;
         }
-        let hit_widget = self.wheel_widget_at(mx, my);
+        let now = Instant::now();
+        let sm = self.live_scroll_metrics();
+        let scrollable = sm.max_scroll > 0.5;
+        if !scrollable {
+            self.last_dock_scroll_at = None;
+        }
         if !horizontal {
-            match hit_widget.map(registry::canonical_widget_id) {
+            let hit_widget = wheel_widget_for_tick(
+                self.wheel_widget_at(mx, my),
+                self.last_dock_scroll_at,
+                now,
+                scrollable,
+            );
+            match hit_widget.as_deref().map(registry::canonical_widget_id) {
                 // Only the Audio chip owns the volume wheel; Media does not adjust system volume
                 // on scroll. The user can turn the Audio wheel off.
                 Some("audio") if widgets::audio_wheel_volume_enabled(&self.settings) => {
                     self.apply_volume_wheel(delta);
                     return;
                 }
-                // Fork: the wheel over the Quick Settings volume control steps it by 1%.
                 Some("quicksettings") if self.quick_settings_volume_at(mx, my) => {
                     self.apply_volume_wheel_step(delta, 1);
                     return;
@@ -1808,12 +2185,19 @@ impl DockState {
                 }
                 _ => {}
             }
+            if hit_widget.is_some_and(|id| self.rotate_group_by_wheel(&id, delta)) {
+                return;
+            }
         }
-        let sm = self.live_scroll_metrics();
-        if sm.max_scroll > 0.5 && delta != 0 {
-            let step = wheel_scroll_step(self.size_profile().cell, slot_gap(&self.settings));
-            let signed =
+        if scrollable {
+            self.last_dock_scroll_at = Some(now);
+            let step = wheel_scroll_step(self.size_profile().cell, self.slot_gap());
+            let axis = layout::axis_for_edge(effective_edge(&self.settings));
+            let mut signed =
                 wheel_to_axis_delta(delta, horizontal, effective_edge(&self.settings), step);
+            if horizontal && layout::rtl_horizontal(axis) {
+                signed = -signed;
+            }
             let base = if (self.scroll_offset - self.scroll_target).abs() > 1.0
                 && signed.signum() == (self.scroll_target - self.scroll_offset).signum()
             {
@@ -1827,15 +2211,17 @@ impl DockState {
             self.wake_visuals();
             return;
         }
-        let main = layout::axis_for_edge(effective_edge(&self.settings)).main_coordinate(mx, my);
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let main = self.logical_main_coordinate(axis, mx, my);
         let over_slot = self.hovered_idx.or_else(|| self.slot_index_at(main));
         if !horizontal
             && let Some(idx) = over_slot
             && let Some(slot) = self.slots.get(idx)
             && !slot.windows.is_empty()
         {
-            let hwnds = slot.hwnds();
-            tracker::cycle_windows(&hwnds, delta < 0);
+            let identities: Vec<(usize, u32)> =
+                slot.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
+            let _ = self.cycle_dock_windows_with_genie(idx, &identities, delta < 0);
         }
     }
 
@@ -1886,14 +2272,16 @@ impl DockState {
             },
             TouchEvent::Up { .. } => match gesture {
                 Some(TouchGesture::Tap { x, y } | TouchGesture::DragEnded { x, y }) => {
-                    opentaskbar_core::launch_trace::note_trigger(format!(
-                        "dock touch up dips={x:.0},{y:.0}"
-                    ));
                     self.handle_lbutton_up(x, y);
                     self.finish_widget_pointer_capture();
                     self.reconcile_pointer_after_interaction();
                 }
-                // Long-press and two-finger tap are both the right-click path.
+                Some(TouchGesture::LongPress { x, y }) if self.content_order_drag.is_some() => {
+                    self.handle_lbutton_up(x, y);
+                    self.finish_widget_pointer_capture();
+                    self.reconcile_pointer_after_interaction();
+                }
+                // Other long presses and two-finger taps use the right-click path.
                 // The single-finger press armed at Down must not survive as
                 // a ghost drag or a leaked left capture behind the menu.
                 Some(TouchGesture::LongPress { x, y } | TouchGesture::TwoFingerTap { x, y }) => {
@@ -1915,8 +2303,14 @@ impl DockState {
     /// Two-finger pan: scroll the dock content along its main axis. The content
     /// follows the fingers (direct manipulation), matching the mouse scroll-pan.
     fn handle_touch_pan(&mut self, dx: f32, dy: f32) {
-        let vertical = layout::is_vertical(effective_edge(&self.settings));
-        let delta = if vertical { dy } else { dx };
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let delta = if axis == layout::DockAxis::Vertical {
+            dy
+        } else if layout::rtl_horizontal(axis) {
+            -dx
+        } else {
+            dx
+        };
         let max_scroll = self.live_scroll_metrics().max_scroll;
         if max_scroll > 0.5 {
             self.scroll_target = (self.scroll_target - delta).clamp(0.0, max_scroll);
@@ -1927,8 +2321,14 @@ impl DockState {
     /// Flick inertia: project the release velocity into a bounded scroll target
     /// and let the existing VSync easing animate toward it.
     fn handle_touch_flick(&mut self, velocity_x: f32, velocity_y: f32) {
-        let vertical = layout::is_vertical(effective_edge(&self.settings));
-        let velocity = if vertical { velocity_y } else { velocity_x };
+        let axis = layout::axis_for_edge(effective_edge(&self.settings));
+        let velocity = if axis == layout::DockAxis::Vertical {
+            velocity_y
+        } else if layout::rtl_horizontal(axis) {
+            -velocity_x
+        } else {
+            velocity_x
+        };
         if velocity.abs() < FLICK_MIN_VELOCITY {
             return;
         }
@@ -1950,12 +2350,13 @@ impl DockState {
             self.clear_pointer_press();
         }
         self.finish_widget_pointer_capture();
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
     }
 
     /// Clears any single-finger press/drag state without activating it (used
     /// when a second finger turns the gesture into a multi-finger pan).
-    fn clear_pointer_press(&mut self) {
+    pub(crate) fn clear_pointer_press(&mut self) {
+        drag_input::cancel(self.hwnd);
         let mut changed = self.cancel_widget_or_stack_drag();
         if self.resize_drag.take().is_some() {
             changed = true;
@@ -1966,14 +2367,15 @@ impl DockState {
         if self.pressed_middle.take().is_some() {
             changed = true;
         }
+        // All press fields must be cleared even when several were set.
         if self.pressed_shell.take().is_some()
-            || self.pressed_idx.take().is_some()
-            || self.pressed_stack.take().is_some()
-            || self.pressed_widget.take().is_some()
-            || self.pressed_scroll.take().is_some()
-            || self.pressed_tray_pin.take().is_some()
-            || std::mem::take(&mut self.pressed_tray)
-            || std::mem::take(&mut self.pressed_bin)
+            | self.pressed_idx.take().is_some()
+            | self.pressed_stack.take().is_some()
+            | self.pressed_widget.take().is_some()
+            | self.pressed_scroll.take().is_some()
+            | self.pressed_tray_pin.take().is_some()
+            | std::mem::take(&mut self.pressed_tray)
+            | std::mem::take(&mut self.pressed_bin)
         {
             self.pressed_shell_start_was_open = false;
             self.pressed_shell_search_was_open = false;
@@ -1981,7 +2383,7 @@ impl DockState {
         }
         // The Down handler captured the left button; dropping press state
         // without releasing would leak `SetCapture` and pin the dock open.
-        release_capture(CAP_LEFT);
+        self.release_capture(CAP_LEFT);
         self.finish_widget_pointer_capture();
         if changed {
             self.ensure_animation();
@@ -1995,7 +2397,7 @@ impl DockState {
             return;
         };
         let Some(pin_target) = slot_pin_target(&slot, pins::chrome_pin_target) else {
-            tray::show_action_error(self.hwnd, &loc::t("ErrorPinAppUnavailable"));
+            tray::show_action_error(self.hwnd, loc::t(loc::Key::ErrorPinAppUnavailable));
             return;
         };
         self.set_dock_pin(idx, &pin_target, !slot.pinned);
@@ -2048,6 +2450,20 @@ impl DockState {
 
 impl Drop for DockState {
     fn drop(&mut self) {
+        #[cfg(nui_counters)]
+        crate::dock::dcomp::counters::log_snapshot("dock-shutdown");
+        crate::dock::genie::unregister_live_show_desktop_state(self);
+        self.finish_show_desktop_for_shutdown();
+        crate::dock::genie::clear_show_desktop_restore_state(
+            &self.show_desktop_restore_monitor_key,
+            self.show_desktop_restore_all_monitors,
+        );
+        crate::dock::genie::preserve_show_desktop_restore_state(
+            &self.show_desktop_restore_monitor_key,
+            self.show_desktop_restore_all_monitors,
+            &self.show_desktop_hidden,
+            self.show_desktop_foreground,
+        );
         crate::platform::live_tray::unsubscribe_updates(self.hwnd);
         if self.power_notify != 0 {
             unsafe {
@@ -2055,18 +2471,13 @@ impl Drop for DockState {
             }
             self.power_notify = 0;
         }
-        let (lock, cvar) = &*self.anim_signal;
-        // Serialize shutdown with the VSync producer's HWND post: the producer
-        // checks `shutdown` while holding this same mutex, so no message can be
-        // posted to an HWND that is already being destroyed.
-        let mut guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.shutdown.store(true, Ordering::Relaxed);
-        // Wake the condvar during teardown even if its mutex was poisoned.
-        *guard = true;
-        drop(guard);
-        cvar.notify_all();
+        // Tell the VSync producer to exit and release it from its wait. The
+        // shared producer re-checks `shutdown` after every wake, and its
+        // registration also wakes it on unregister.
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(registration) = &self.vsync_registration {
+            registration.wake();
+        }
     }
 }
 
@@ -2075,20 +2486,59 @@ mod tests;
 
 #[cfg(test)]
 mod drag_reorder_tests {
-    use super::drag_reorder_target;
+    use super::{REORDER_HYSTERESIS_RATIO, drag_reorder_target_centers};
+
+    fn target(spans: &[(f32, f32)], center: f32, from: usize, current: usize) -> usize {
+        drag_reorder_target_centers(spans, center, from, current, REORDER_HYSTERESIS_RATIO)
+    }
 
     #[test]
     fn drag_reorder_target_respects_hysteresis_on_variable_width_widgets() {
-        // Clock (0..148), Audio (154..222), Weather (228..328).
-        // Boundaries: 151.0 (0<->1) and 225.0 (1<->2).
+        // Clock (0..148) dragged over Audio (154..222) and Weather (228..328).
+        // Audio swaps past its center 188 + 12.24 (18% of 68 DIPs), Weather
+        // past 278 + 18; going back needs the same distance on the other side.
         let spans = [(0.0, 148.0), (154.0, 68.0), (228.0, 100.0)];
-        assert_eq!(drag_reorder_target(&spans, 155.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 158.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 232.0, 1, 6.0), 2);
-        // Moving back across the boundary requires crossing `boundary - hysteresis`.
-        assert_eq!(drag_reorder_target(&spans, 222.0, 2, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 218.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 144.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 199.0, 0, 0), 0);
+        assert_eq!(target(&spans, 201.0, 0, 0), 1);
+        assert_eq!(target(&spans, 297.0, 0, 0), 2);
+        assert_eq!(target(&spans, 261.0, 0, 2), 2);
+        assert_eq!(target(&spans, 259.0, 0, 2), 1);
+        assert_eq!(target(&spans, 176.0, 0, 1), 1);
+        assert_eq!(target(&spans, 175.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn a_wide_neighbour_swaps_late_instead_of_at_the_gap() {
+        // A 96 DIP widget dragged toward a 192 DIP one. The gap midpoint is 99,
+        // where the old rule already swapped; now the dragged center must pass
+        // the wide neighbour's center 198 by 34.56 DIPs (18% of its width).
+        let spans = [(0.0, 96.0), (102.0, 192.0), (300.0, 96.0)];
+        assert_eq!(target(&spans, 106.0, 0, 0), 0);
+        assert_eq!(target(&spans, 200.0, 0, 0), 0);
+        assert_eq!(target(&spans, 233.0, 0, 0), 1);
+        // Released jitter around the swap point never flips the order back.
+        assert_eq!(target(&spans, 170.0, 0, 1), 1);
+        assert_eq!(target(&spans, 163.0, 0, 1), 0);
+    }
+
+    #[test]
+    fn wide_widget_crosses_narrow_tray_without_overshooting_neighbor() {
+        // [worldclock 70] [gap 6] [tray 24] [gap 6] [gitstatus 110]
+        let spans = [(100.0, 70.0), (176.0, 24.0), (206.0, 110.0)];
+        // Dragging gitstatus left so its left edge crosses tray (center 261 -> 224, left edge 169).
+        assert_eq!(target(&spans, 224.0, 2, 2), 1);
+        // Moving back right slightly within hysteresis stays at 1 (no ping-pong).
+        assert_eq!(target(&spans, 232.0, 2, 1), 1);
+        // Moving back right past the symmetric boundary restores 2.
+        assert_eq!(target(&spans, 240.0, 2, 1), 2);
+    }
+
+    #[test]
+    fn reorder_target_handles_degenerate_strips() {
+        assert_eq!(target(&[], 50.0, 0, 3), 0);
+        assert_eq!(target(&[(0.0, 40.0)], 500.0, 0, 0), 0);
+        // An out-of-range current target is clamped to the strip.
+        assert_eq!(target(&[(0.0, 40.0), (46.0, 40.0)], 0.0, 9, 9), 0);
     }
 
     #[test]
@@ -2113,14 +2563,20 @@ mod drag_reorder_tests {
 
     #[test]
     fn stack_drag_reorder_target_moves_across_uniform_resting_spans() {
-        // Three 52-DIP folder stacks separated by 6 DIPs:
-        // [0..52], [58..110], [116..168] -> boundaries at 55.0 and 113.0.
+        // Three 52-DIP folder stacks separated by 6 DIPs: [0..52], [58..110],
+        // [116..168]. Centers 26, 84 and 142; hysteresis max(6, 9.36).
         let spans = [(0.0, 52.0), (58.0, 52.0), (116.0, 52.0)];
-        assert_eq!(drag_reorder_target(&spans, 59.0, 0, 6.0), 0);
-        assert_eq!(drag_reorder_target(&spans, 62.0, 0, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 120.0, 1, 6.0), 2);
-        assert_eq!(drag_reorder_target(&spans, 106.0, 2, 6.0), 1);
-        assert_eq!(drag_reorder_target(&spans, 48.0, 1, 6.0), 0);
+        assert_eq!(target(&spans, 93.0, 0, 0), 0);
+        assert_eq!(target(&spans, 94.0, 0, 0), 1);
+        assert_eq!(target(&spans, 152.0, 0, 1), 2);
+        assert_eq!(target(&spans, 133.0, 0, 2), 2);
+        assert_eq!(target(&spans, 132.0, 0, 2), 1);
+        assert_eq!(target(&spans, 74.0, 0, 1), 0);
+        // Grabbed from the middle: each side swaps past its own neighbour.
+        assert_eq!(target(&spans, 17.0, 1, 1), 1);
+        assert_eq!(target(&spans, 16.0, 1, 1), 0);
+        assert_eq!(target(&spans, 151.0, 1, 1), 1);
+        assert_eq!(target(&spans, 152.0, 1, 1), 2);
     }
 
     #[test]
@@ -2223,5 +2679,22 @@ mod drag_reorder_tests {
         ] {
             assert!(body.contains(field), "any_drag_active must cover `{field}`");
         }
+    }
+}
+
+#[test]
+fn dock_wheel_burst_expires_after_the_last_tick() {
+    let start = Instant::now();
+    let tick = |ms| start + Duration::from_millis(ms);
+    for id in ["audio", "brightness", "keyboard"] {
+        let widget = Some(id.to_owned());
+        let route = |last, ms, scrollable| {
+            wheel_widget_for_tick(widget.clone(), last, tick(ms), scrollable)
+        };
+        assert_eq!(route(Some(start), 449, true), None);
+        assert_eq!(route(Some(start), 450, true), widget);
+        assert_eq!(route(Some(tick(449)), 898, true), None);
+        assert_eq!(route(Some(start), 1, false), widget);
+        assert_eq!(route(None, 1, true), widget); // Mouse leave clears the timestamp.
     }
 }

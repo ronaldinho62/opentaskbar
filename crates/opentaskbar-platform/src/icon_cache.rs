@@ -13,13 +13,10 @@
 //!   3. `SHGetFileInfoW(SHGFI_ICON | SHGFI_LARGEICON)`
 //! - Every extracted, cached, or decoded buffer passes a strict visibility gate (`max_alpha > 0`)
 //!   and aspect-ratio-preserving square normalization before being returned or cached.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::cast_lossless,
@@ -36,8 +33,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, Weak, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::com::ComApartment;
 use super::pins::{apps_folder_id, package_install_roots, registered_package_entries};
@@ -52,13 +49,19 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::core::HSTRING;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE, HRSRC, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP as SYS_BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
     DeleteDC, DeleteObject as SysDeleteObject, GetDIBits, GetObjectW as SysGetObjectW,
     HBITMAP as SYS_HBITMAP, HDC,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, GetDriveTypeW,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    EnumResourceNamesW, FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+};
 use windows_sys::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
     SHGSI_LARGEICON, SHGetFileInfoW, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_RECYCLER,
@@ -66,8 +69,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GCLP_HICON, GCLP_HICONSM, GET_CLASS_LONG_INDEX, GetIconInfo, HICON, ICON_BIG,
-    ICON_SMALL, ICON_SMALL2, ICONINFO, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    WM_GETICON,
+    ICON_SMALL, ICON_SMALL2, ICONINFO, PrivateExtractIconsW, RT_GROUP_ICON, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETICON,
 };
 
 pub const WORKER_ARG: &str = "--extract-icons";
@@ -79,11 +82,17 @@ pub const ICON_PX: u32 = 64;
 /// surface by this value instead of [`ICON_PX`].
 pub const RECYCLE_BIN_ICON_PX: u32 = 256;
 
-// OTICON10: opaque square art is optically padded during normalization, so
-// every previously cached icon must be re-extracted under the new sizing.
-const CACHE_MAGIC: &[u8; 8] = b"OTICON10";
-const CACHE_HEADER_LEN: usize = 24;
+// OTICON11: the header carries a checksum of the pixels. Entries written without
+// one cannot be told apart from damaged ones, so they are extracted again.
+const CACHE_MAGIC: &[u8; 8] = b"OTICON11";
+const CACHE_HEADER_LEN: usize = 32;
 const MAX_DIM: u32 = 256;
+/// Pre-decode gates for [`decode_image_file`]: legitimately oversized pack
+/// icons (above [`MAX_DIM`]) are downscaled, but a decompression bomb must
+/// not force a giant allocation in the calling process first.
+const MAX_DECODE_DIM: u32 = 4096;
+const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DECODE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MEMORY_CACHE_CAPACITY: usize = 256;
 /// Upper bound on BGRA payload bytes held by the memory cache (high-DPI churn guard).
 /// 12 MiB still holds 150+ dock icons at 64px (16 KiB each) while halving peak idle RAM.
@@ -92,9 +101,12 @@ const MEMORY_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
 /// at 1.5 MiB instead of the previous 4 MiB (256 x 16 KiB) ceiling.
 const GENERIC_ICON_CACHE_CAPACITY: usize = 96;
 const GENERIC_ICON_CACHE_MAX_BYTES: usize = 1536 * 1024;
-/// Flyout row icons are 32x32 (4 KiB each); `Option` slots also memoise a failed extraction.
+/// Flyout row icons are 32x32 (4 KiB each); slots also memoise a failed extraction.
 const PROCESS_ICON_CACHE_CAPACITY: usize = 96;
 const PROCESS_ICON_CACHE_MAX_BYTES: usize = 384 * 1024;
+/// How long a failed row icon is remembered. An executable that is being updated or sits on
+/// a drive that is still waking up fails only for a moment and must not stay blank.
+const PROCESS_ICON_MISS_TTL: Duration = Duration::from_secs(60);
 /// Disk-cache bounds, enforced by [`maybe_prune_disk_cache`]: entries older
 /// than the age cap are removed outright, and the oldest entries are evicted
 /// until both the file-count and total-bytes caps hold. Without this the
@@ -106,6 +118,9 @@ const DISK_CACHE_MAX_AGE: Duration = Duration::from_hours(90 * 24);
 /// `read_dir` over the cache, so it must not run on every cache write).
 const DISK_CACHE_PRUNE_INTERVAL: Duration = Duration::from_hours(1);
 const WORKER_REQUEST_DEADLINE: Duration = Duration::from_millis(1500);
+/// A fresh worker first loads the program image and COM. On a cold disk at sign-in that alone
+/// can outlast [`WORKER_REQUEST_DEADLINE`], so the start is awaited apart from the first icon.
+const WORKER_START_DEADLINE: Duration = Duration::from_secs(8);
 const HWND_ICON_TIMEOUT_MS: u32 = 150;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,9 +222,34 @@ impl IconEntryBytes for RawIcon {
     }
 }
 
-impl IconEntryBytes for Option<RawIcon> {
+/// Outcome of one flyout row icon extraction.
+enum ProcessIconSlot {
+    Found(RawIcon),
+    /// Nothing usable came back at this time.
+    Missing(Instant),
+}
+
+impl ProcessIconSlot {
+    fn icon(&self) -> Option<RawIcon> {
+        match self {
+            Self::Found(icon) => Some(icon.clone()),
+            Self::Missing(_) => None,
+        }
+    }
+
+    /// Whether this is a failure that is old enough to try again.
+    fn retry_due(&self, now: Instant) -> bool {
+        matches!(self, Self::Missing(at)
+            if now.saturating_duration_since(*at) >= PROCESS_ICON_MISS_TTL)
+    }
+}
+
+impl IconEntryBytes for ProcessIconSlot {
     fn icon_bytes(&self) -> usize {
-        self.as_ref().map_or(0, |icon| icon.pixels.len())
+        match self {
+            Self::Found(icon) => icon.pixels.len(),
+            Self::Missing(_) => 0,
+        }
     }
 }
 
@@ -282,7 +322,7 @@ impl<V: IconEntryBytes> BoundedIconCache<V> {
 static MEMORY_CACHE: OnceLock<RwLock<MemoryIconCache>> = OnceLock::new();
 static MEMORY_CACHE_TICK: AtomicU64 = AtomicU64::new(1);
 static GENERIC_ICON_CACHE: OnceLock<RwLock<BoundedIconCache<RawIcon>>> = OnceLock::new();
-static PROCESS_ICON_CACHE: LazyLock<Mutex<BoundedIconCache<Option<RawIcon>>>> =
+static PROCESS_ICON_CACHE: LazyLock<Mutex<BoundedIconCache<ProcessIconSlot>>> =
     LazyLock::new(|| {
         Mutex::new(BoundedIconCache::new(
             PROCESS_ICON_CACHE_CAPACITY,
@@ -380,8 +420,34 @@ pub(crate) fn lookup_memory_cached_raw_sized(spec: &str, size: u32) -> Option<Ra
     lookup_memory_cached_raw(spec, size)
 }
 
+/// Non-blocking memory-cache lookup for a dock icon at [`ICON_PX`]: returns
+/// nothing instead of waiting while a writer holds the cache lock.
+pub(crate) fn try_dock_icon(spec: &str) -> Option<RawIcon> {
+    if spec.trim().is_empty() {
+        return None;
+    }
+    let key = memory_cache_key(spec, ICON_PX);
+    let guard = memory_cache().try_read().ok()?;
+    let entry = guard.entries.get(&key)?;
+    entry.last_used.store(
+        MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    let icon = entry.icon.clone();
+    drop(guard);
+    Some(icon)
+}
+
+/// Pre-extracts the executable's icon into the memory cache so a Screen Time
+/// preview row can paint it without a synchronous shell extraction.
+pub fn warm_preview_executable(path: &str) {
+    if let Some(icon) = extract_best_sized(path, ICON_PX) {
+        insert_memory_cache(path, ICON_PX, &icon);
+    }
+}
+
 /// Inserts a validated icon into the bounded in-memory LRU cache at `size`.
-pub(crate) fn insert_memory_cache_sized(spec: &str, size: u32, icon: &RawIcon) {
+pub fn insert_memory_cache_sized(spec: &str, size: u32, icon: &RawIcon) {
     insert_memory_cache(spec, size, icon);
 }
 
@@ -725,7 +791,7 @@ fn normalize_to_square_with_upscale(
 }
 
 // ============================================================================================
-// Disk cache (`OTICON10`)
+// Disk cache (`OTICON11`)
 // ============================================================================================
 
 fn cache_dir() -> PathBuf {
@@ -776,7 +842,7 @@ fn is_shell_spec(spec: &str) -> bool {
 
 fn fingerprint(spec: &str) -> Option<u64> {
     if is_shell_spec(spec) {
-        return Some(0);
+        return Some(shell_spec_fingerprint(spec));
     }
     let (path, idx) = split_icon_location(spec);
     let meta = fs::metadata(path).ok()?;
@@ -794,6 +860,57 @@ fn fingerprint(spec: &str) -> Option<u64> {
     Some(combine_fingerprint(len, modified, idx))
 }
 
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Identity fingerprint for specs with no file to stat. A packaged AUMID
+/// resolves to its registered package entries, whose versioned full name and
+/// install root change on every install/update; the manifest mtime also covers
+/// in-place updates. Specs with no resolvable package identity keep `0`, the
+/// pre-existing last resort of accepting any cached entry.
+fn shell_spec_fingerprint(spec: &str) -> u64 {
+    let Some(family) = apps_folder_id(spec)
+        .and_then(|aumid| aumid.split_once('!'))
+        .map(|(family, _)| family)
+    else {
+        return 0;
+    };
+    let entries: Vec<(String, PathBuf, u64)> = registered_package_entries(family)
+        .into_iter()
+        .map(|(full_name, root)| {
+            let manifest_mtime = fs::metadata(root.join("AppxManifest.xml"))
+                .ok()
+                .map_or(0, |meta| modified_nanos(&meta));
+            (full_name, root, manifest_mtime)
+        })
+        .collect();
+    package_identity_fingerprint(entries.iter().map(|(full_name, root, manifest_mtime)| {
+        (full_name.as_str(), root.as_path(), *manifest_mtime)
+    }))
+}
+
+/// Folds versioned package identities into one fingerprint; an empty identity
+/// set keeps the permissive `0`.
+fn package_identity_fingerprint<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a Path, u64)>,
+) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut any = false;
+    for (full_name, root, manifest_mtime) in entries {
+        any = true;
+        hash = hash_bytes(hash, full_name.as_bytes());
+        hash = hash_bytes(hash, root.as_os_str().to_string_lossy().as_bytes());
+        hash ^= combine_fingerprint(0, manifest_mtime, 0);
+    }
+    if any { hash } else { 0 }
+}
+
+#[cfg(test)]
 fn cache_path(spec: &str) -> PathBuf {
     cache_path_for_size(spec, ICON_PX)
 }
@@ -807,12 +924,84 @@ fn cache_path_for_size(spec: &str, size: u32) -> PathBuf {
 }
 
 pub fn read_cached_raw(spec: &str) -> Option<RawIcon> {
-    if let Some(hit) = lookup_memory_cached_raw(spec, ICON_PX) {
+    read_cached_raw_sized(spec, ICON_PX)
+}
+
+/// Reads an icon from the in-memory or persistent disk cache at the requested
+/// physical pixel size (`1..=256`).
+pub fn read_cached_raw_sized(spec: &str, size: u32) -> Option<RawIcon> {
+    if size == 0 || size > MAX_DIM {
+        return None;
+    }
+    if let Some(hit) = lookup_memory_cached_raw(spec, size) {
         return Some(hit);
     }
-    let icon = read_cached_sized(spec, ICON_PX)?;
-    insert_memory_cache(spec, ICON_PX, &icon);
+    let icon = read_cached_sized(spec, size)?;
+    insert_memory_cache(spec, size, &icon);
     Some(icon)
+}
+
+/// [`read_cached_raw_sized`] for the dock thread. Checking a cached entry stats its source,
+/// which can block for seconds on a disconnected share, so those are left to a worker thread.
+pub fn read_cached_raw_local(spec: &str, size: u32) -> Option<RawIcon> {
+    if is_remote_spec(spec) {
+        lookup_memory_cached_raw(spec, size)
+    } else {
+        read_cached_raw_sized(spec, size)
+    }
+}
+
+/// True unless the source is on a drive of this computer (or names no drive at all).
+pub fn is_remote_spec(spec: &str) -> bool {
+    const LOCAL_DRIVES: std::ops::RangeInclusive<u32> = 2..=3; // DRIVE_REMOVABLE, DRIVE_FIXED
+    const LOCAL_DISCS: std::ops::RangeInclusive<u32> = 5..=6; // DRIVE_CDROM, DRIVE_RAMDISK
+    if is_shell_spec(spec) {
+        return false;
+    }
+    let (path, _) = split_icon_location(spec);
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if path.starts_with(r"\\")
+        || path
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\"))
+    {
+        return true;
+    }
+    let [letter, b':', ..] = path.as_bytes() else {
+        return false;
+    };
+    let root = wide(&format!(r"{}:\", char::from(*letter)));
+    // SAFETY: `root` is a NUL-terminated drive root; the call only reads the drive table.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    !LOCAL_DRIVES.contains(&kind) && !LOCAL_DISCS.contains(&kind)
+}
+
+/// Icon of `spec` in memory at any size, best fit for `size` first: something correct to
+/// show while the exact size is extracted. Never touches the disk.
+pub fn cached_at_any_size(spec: &str, size: u32) -> Option<RawIcon> {
+    let wanted = spec.trim().to_ascii_lowercase();
+    let guard = memory_cache()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entries
+        .iter()
+        .filter(|(key, _)| key.spec_lower == wanted)
+        .min_by_key(|(key, _)| (key.size < size, key.size.abs_diff(size)))
+        .map(|(_, entry)| entry.icon.clone())
+}
+
+/// Checksum of a cached payload. A power loss can keep the length of a freshly written file
+/// but lose part of its content; every step is reversible, so no single changed pixel cancels
+/// out.
+fn pixel_checksum(pixels: &[u8]) -> u64 {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, pixel| {
+            (hash ^ u64::from(u32::from_le_bytes(*pixel))).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 fn decode_cache_bytes(
@@ -826,6 +1015,7 @@ fn decode_cache_bytes(
     let width = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
     let height = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
     let fp = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    let checksum = u64::from_le_bytes(bytes[24..32].try_into().ok()?);
     if fp != expected_fp || width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
         return None;
     }
@@ -835,7 +1025,7 @@ fn decode_cache_bytes(
         return None;
     }
     let pixels = bytes[CACHE_HEADER_LEN..].to_vec();
-    if !has_visible_pixels(&pixels, width, height) {
+    if !has_visible_pixels(&pixels, width, height) || pixel_checksum(&pixels) != checksum {
         return None;
     }
     Some(RawIcon {
@@ -854,6 +1044,7 @@ fn encode_cache_bytes(icon: &RawIcon, fp: u64) -> Option<Vec<u8>> {
     out.extend_from_slice(&icon.width.to_le_bytes());
     out.extend_from_slice(&icon.height.to_le_bytes());
     out.extend_from_slice(&fp.to_le_bytes());
+    out.extend_from_slice(&pixel_checksum(&icon.pixels).to_le_bytes());
     out.extend_from_slice(&icon.pixels);
     Some(out)
 }
@@ -866,19 +1057,36 @@ fn read_cached_sized(spec: &str, size: u32) -> Option<RawIcon> {
     decode_cache_bytes(bytes, expected_fp, Some(size))
 }
 
-/// Serializes the shared temp-file write/rename pair in [`write_cached_sized`]:
-/// concurrent resolvers (UI thread and background batches) writing the same
-/// entry share one `<hash>.tmp` path, and an interleaved truncate/write/rename
-/// would leave a torn or mixed OTICON07 payload in the persistent cache.
-static WRITE_TMP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+/// Per-destination write locks for [`write_cached_sized`].
+///
+/// Concurrent resolvers (UI thread and background batches) can write the same
+/// entry: they share one `<hash>.tmp` path, and an interleaved
+/// truncate/write/rename would leave a torn or mixed OTICON07 payload in the
+/// persistent cache. Locks are keyed by destination path, so writers of
+/// different icons run in parallel while writers of one icon stay serialized
+/// and ordered. Weak values let the registry shrink back to empty once the
+/// last writer of a key finishes.
+static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
 
-fn write_cached_sized(spec: &str, size: u32, icon: &RawIcon) {
-    if !has_visible_pixels(&icon.pixels, icon.width, icon.height) {
-        return;
+fn write_lock_for(dst: &Path) -> Arc<Mutex<()>> {
+    let locks = WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lock) = locks.get(dst).and_then(Weak::upgrade) {
+        return lock;
     }
-    let Some(fp) = fingerprint(spec) else {
-        return;
-    };
+    // Reclaim slots whose writers are gone before adding a new key, keeping the
+    // registry bounded by the writers actually in flight.
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(dst.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
+/// Stores `icon` for the source state `fp`, which must have been read before the extraction:
+/// an app updated meanwhile then misses the entry instead of keeping its old icon for good.
+fn write_cached_sized(spec: &str, size: u32, fp: u64, icon: &RawIcon) {
     let Some(out) = encode_cache_bytes(icon, fp) else {
         return;
     };
@@ -888,8 +1096,8 @@ fn write_cached_sized(spec: &str, size: u32, icon: &RawIcon) {
     }
     let dst = cache_path_for_size(spec, size);
     let tmp = dst.with_extension("tmp");
-    let _guard = WRITE_TMP_LOCK
-        .get_or_init(|| Mutex::new(()))
+    let write_lock = write_lock_for(&dst);
+    let _guard = write_lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if fs::write(&tmp, &out).is_ok() {
@@ -989,11 +1197,17 @@ fn prune_disk_cache_dir(
 }
 
 static LAST_DISK_PRUNE: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+/// At most one background prune runs at a time; the interval stamp alone would
+/// allow overlapping scans if a prune outlives it.
+static PRUNE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Runs the disk-cache prune at most once per [`DISK_CACHE_PRUNE_INTERVAL`]
 /// per process, from the cache-write path (after the write lock is released,
-/// so a concurrent writer's temp file is never a victim). The first write
-/// in a process prunes immediately, which covers startup growth as well.
+/// so a concurrent writer's temp file is never a victim).
+///
+/// The scan is best-effort maintenance, so it runs on its own small-stack
+/// thread: the first icon write of a process otherwise scanned the whole cache
+/// directory on the UI thread.
 fn maybe_prune_disk_cache() {
     let last = LAST_DISK_PRUNE.get_or_init(|| Mutex::new(None));
     {
@@ -1007,13 +1221,35 @@ fn maybe_prune_disk_cache() {
         }
         *guard = Some(std::time::Instant::now());
     }
-    let _ = prune_disk_cache_dir(
-        &cache_dir(),
-        DISK_CACHE_MAX_FILES,
-        DISK_CACHE_MAX_BYTES,
-        DISK_CACHE_MAX_AGE,
-        SystemTime::now(),
-    );
+    if PRUNE_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("otb-icon-prune".to_owned())
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            /// Clears the running flag even if the scan panics, so a failed
+            /// prune never disables pruning for the rest of the process.
+            struct PruneGuard;
+            impl Drop for PruneGuard {
+                fn drop(&mut self) {
+                    PRUNE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let _running = PruneGuard;
+            let _ = prune_disk_cache_dir(
+                &cache_dir(),
+                DISK_CACHE_MAX_FILES,
+                DISK_CACHE_MAX_BYTES,
+                DISK_CACHE_MAX_AGE,
+                SystemTime::now(),
+            );
+        });
+    if spawned.is_err() {
+        // Best-effort: a process that cannot spawn threads retries at the
+        // next interval instead of blocking the caller.
+        PRUNE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 // ============================================================================================
@@ -1464,8 +1700,47 @@ pub fn extract_recycle_bin_icon(full: bool) -> Option<RawIcon> {
 /// BGRA32 image. Synchronous and cheap (no Shell/COM), so folder stacks can show it on
 /// the first frame while their real, possibly customised, icon resolves in the worker.
 pub fn extract_default_folder_icon() -> Option<RawIcon> {
-    extract_private_icon(&imageres_spec(-3), ICON_PX)
-        .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)
+    let spec = imageres_spec(-3);
+    let key = MemoryCacheKey {
+        spec_lower: spec.to_ascii_lowercase(),
+        size: ICON_PX,
+    };
+    if let Ok(cache) = memory_cache().read()
+        && let Some(entry) = cache.entries.get(&key)
+    {
+        entry.last_used.store(
+            MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        return Some(entry.icon.clone());
+    }
+    #[cfg(test)]
+    FOLDER_ICON_EXTRACTIONS.fetch_add(1, Ordering::Relaxed);
+    let extracted = extract_private_icon(&spec, ICON_PX)
+        .filter(|raw| raw.width == ICON_PX && raw.height == ICON_PX)?;
+    if let Ok(mut cache) = memory_cache().write() {
+        let tick = MEMORY_CACHE_TICK.fetch_add(1, Ordering::Relaxed);
+        cache.insert(
+            key,
+            &extracted,
+            tick,
+            MEMORY_CACHE_CAPACITY,
+            MEMORY_CACHE_MAX_BYTES,
+        );
+    }
+    Some(extracted)
+}
+
+/// Counts real folder-icon extractions in tests (cache hits do not count).
+#[cfg(test)]
+pub(crate) static FOLDER_ICON_EXTRACTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Nonblocking lookup for the mixer paint path. Only workers should extract artwork.
+#[must_use]
+pub fn cached_process_icon(exe_path: &str) -> Option<RawIcon> {
+    let cache = PROCESS_ICON_CACHE.try_lock().ok()?;
+    cache.get(&exe_path.trim().to_ascii_lowercase())?.icon()
 }
 
 /// Extracts and caches a 32x32 straight-BGRA executable icon for flyout rows
@@ -1477,13 +1752,18 @@ pub fn extract_process_icon_cached(exe_path: &str) -> Option<RawIcon> {
     }
     let key = trimmed.to_ascii_lowercase();
     if let Ok(cache) = PROCESS_ICON_CACHE.lock()
-        && let Some(cached) = cache.get(&key)
+        && let Some(slot) = cache.get(&key)
+        && !slot.retry_due(Instant::now())
     {
-        return cached.clone();
+        return slot.icon();
     }
-    let icon = extract_private_icon(trimmed, 32);
+    let icon = extract_private_icon(trimmed, 32).or_else(|| extract_shell_icon_path(trimmed, 32));
+    let slot = icon.clone().map_or_else(
+        || ProcessIconSlot::Missing(Instant::now()),
+        ProcessIconSlot::Found,
+    );
     if let Ok(mut cache) = PROCESS_ICON_CACHE.lock() {
-        cache.insert(key, icon.clone());
+        cache.insert(key, slot);
     }
     icon
 }
@@ -1533,6 +1813,170 @@ fn extract_private_icon_with_upscale(
     extract_private_icon_by_path_index(path, index, size, allow_upscale)
 }
 
+/// Parses frame edge lengths from an `.ico` header (`ICONDIR` + `ICONDIRENTRY` table).
+/// Width/height byte `0` encodes 256 px per the ICO specification.
+fn parse_ico_frame_edges(bytes: &[u8]) -> Vec<u32> {
+    parse_icon_dir_edges(bytes, 16)
+}
+
+/// Parses frame edge lengths from a PE `RT_GROUP_ICON` resource (`GRPICONDIR` + `GRPICONDIRENTRY`).
+fn parse_group_icon_frame_edges(bytes: &[u8]) -> Vec<u32> {
+    parse_icon_dir_edges(bytes, 14)
+}
+
+fn parse_icon_dir_edges(bytes: &[u8], entry_stride: usize) -> Vec<u32> {
+    if bytes.len() < 6 {
+        return Vec::new();
+    }
+    let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let kind = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+    if reserved != 0 || kind != 1 || count == 0 {
+        return Vec::new();
+    }
+    let max_entries = ((bytes.len() - 6) / entry_stride).min(count).min(64);
+    let mut edges = Vec::with_capacity(max_entries);
+    for idx in 0..max_entries {
+        let base = 6 + idx * entry_stride;
+        let w = if bytes[base] == 0 {
+            256
+        } else {
+            u32::from(bytes[base])
+        };
+        let h = if bytes[base + 1] == 0 {
+            256
+        } else {
+            u32::from(bytes[base + 1])
+        };
+        let edge = w.max(h);
+        if edge > 0 && edge <= MAX_DIM {
+            edges.push(edge);
+        }
+    }
+    edges
+}
+
+/// Picks which native frame edge to request from `PrivateExtractIconsW` so we
+/// avoid GDI StretchBlt upscaling or low-quality GDI downscaling.
+///
+/// - For small icons (`<= 32 px`), preserves hand-hinted small frames by
+///   choosing the smallest frame `>= target_size` (or largest available).
+/// - For dock/large icons (`> 32 px`), prefers the largest native frame up to
+///   [`MAX_DIM`] so [`normalize_to_square_with_upscale`] performs a single
+///   high-quality premultiplied Lanczos3 downscale.
+fn select_best_icon_frame_edge(frames: &[u32], target_size: u32) -> Option<u32> {
+    let mut valid = frames
+        .iter()
+        .copied()
+        .filter(|&edge| edge > 0 && edge <= MAX_DIM);
+    let first = valid.next()?;
+    if target_size <= 32 {
+        let mut best_ge: Option<u32> = None;
+        let mut largest = first;
+        for edge in std::iter::once(first).chain(valid) {
+            if edge >= target_size {
+                best_ge = Some(best_ge.map_or(edge, |cur| cur.min(edge)));
+            }
+            largest = largest.max(edge);
+        }
+        Some(best_ge.unwrap_or(largest))
+    } else {
+        Some(valid.fold(first, u32::max))
+    }
+}
+
+/// Reads the `RT_GROUP_ICON` directory of an `.exe`/`.dll` or `.ico` header to
+/// determine the sharpest native frame edge to extract.
+fn native_extract_edge(path: &str, index: i32, target_size: u32) -> Option<u32> {
+    if path.to_ascii_lowercase().ends_with(".ico") {
+        let mut file = fs::File::open(path).ok()?;
+        let mut header = [0u8; 6 + 64 * 16];
+        let mut filled = 0usize;
+        while filled < header.len() {
+            match file.read(&mut header[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(_) => break,
+            }
+        }
+        let edges = parse_ico_frame_edges(&header[..filled]);
+        return select_best_icon_frame_edge(&edges, target_size);
+    }
+
+    let wide_path = wide(path);
+    // SAFETY: loading read-only as an image/data resource executes no code in the target binary.
+    unsafe {
+        let module = LoadLibraryExW(
+            wide_path.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+        );
+        if module.is_null() {
+            return None;
+        }
+        let hrsrc = if index < 0 {
+            index.checked_neg().map_or(std::ptr::null_mut(), |res_id| {
+                FindResourceW(module, res_id as usize as *const u16, RT_GROUP_ICON)
+            })
+        } else {
+            struct EnumCtx {
+                target_index: i32,
+                seen: i32,
+                found: HRSRC,
+            }
+            unsafe extern "system" fn on_name(
+                module: HMODULE,
+                res_type: *const u16,
+                res_name: *const u16,
+                lparam: isize,
+            ) -> i32 {
+                // SAFETY: `lparam` points to `EnumCtx` for the duration of `EnumResourceNamesW`.
+                let ctx = unsafe { &mut *(lparam as *mut EnumCtx) };
+                if ctx.seen == ctx.target_index {
+                    // SAFETY: `res_name` and `res_type` are valid for the callback duration.
+                    ctx.found = unsafe { FindResourceW(module, res_name, res_type) };
+                    return 0;
+                }
+                ctx.seen += 1;
+                1
+            }
+            let mut ctx = EnumCtx {
+                target_index: index,
+                seen: 0,
+                found: std::ptr::null_mut(),
+            };
+            let _ = EnumResourceNamesW(
+                module,
+                RT_GROUP_ICON,
+                Some(on_name),
+                (&raw mut ctx) as isize,
+            );
+            ctx.found
+        };
+
+        let result = if hrsrc.is_null() {
+            None
+        } else {
+            let size_bytes = SizeofResource(module, hrsrc) as usize;
+            let loaded = LoadResource(module, hrsrc);
+            let ptr = if loaded.is_null() {
+                std::ptr::null()
+            } else {
+                LockResource(loaded).cast::<u8>()
+            };
+            if ptr.is_null() || size_bytes < 6 {
+                None
+            } else {
+                let slice = std::slice::from_raw_parts(ptr, size_bytes);
+                let edges = parse_group_icon_frame_edges(slice);
+                select_best_icon_frame_edge(&edges, target_size)
+            }
+        };
+        FreeLibrary(module);
+        result
+    }
+}
+
 /// Extracts an icon from an explicit `(path, index)` pair without comma-splitting `path`,
 /// supporting both 0-based positive indices and negative Win32 resource IDs.
 fn extract_private_icon_by_path_index(
@@ -1545,6 +1989,17 @@ fn extract_private_icon_by_path_index(
     if path.is_empty() || !is_private_extract_extension(path) {
         return None;
     }
+    let preferred_px = native_extract_edge(path, index, size).unwrap_or(size);
+    let try_extract = |extract_px: u32| {
+        private_icon_frame(path, index, extract_px)
+            .and_then(|raw| normalize_to_square_with_upscale(raw, size, allow_upscale))
+    };
+    try_extract(preferred_px)
+        .or_else(|| (preferred_px != size).then(|| try_extract(size)).flatten())
+}
+
+/// One frame of an icon resource exactly as the system loads it at `px`.
+fn private_icon_frame(path: &str, index: i32, px: u32) -> Option<RawIcon> {
     let wide_path = wide(path);
     let mut hicon: HICON = std::ptr::null_mut();
     let mut icon_id: u32 = 0;
@@ -1553,8 +2008,8 @@ fn extract_private_icon_by_path_index(
         let count = PrivateExtractIconsW(
             wide_path.as_ptr(),
             index,
-            size as i32,
-            size as i32,
+            px as i32,
+            px as i32,
             &mut hicon,
             &mut icon_id,
             1,
@@ -1565,8 +2020,24 @@ fn extract_private_icon_by_path_index(
         }
         let icon = hicon_to_bgra(hicon);
         DestroyIcon(hicon);
-        icon.and_then(|raw| normalize_to_square_with_upscale(raw, size, allow_upscale))
+        icon
     }
+}
+
+/// Artwork for an icon a window shows. Windows mostly carry a 32 px frame, which blurs when
+/// enlarged. If it is pixel for pixel the frame its program file holds at that size, the
+/// file's largest frame is used; a profile badge or a picture of its own stays as it is.
+fn window_artwork(shown: RawIcon, exe: Option<&str>, size: u32) -> Option<RawIcon> {
+    let own_frame = |exe: &str| {
+        private_icon_frame(exe, 0, shown.width).is_some_and(|frame| {
+            frame.width == shown.width
+                && frame.height == shown.height
+                && frame.pixels == shown.pixels
+        })
+    };
+    exe.filter(|exe| shown.width < size && is_private_extract_extension(exe) && own_frame(exe))
+        .and_then(|exe| extract_private_icon(exe, size))
+        .or_else(|| normalize_to_square_with_upscale(shown, size, false))
 }
 
 /// Tier 1 for shell items: `IShellItemImageFactory::GetImage(SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)`,
@@ -2021,6 +2492,7 @@ fn rank_mrt_asset_candidates_scored(
 }
 
 /// Ranks MRT-qualified PNG file paths matching `base_stem` (e.g. `Square44x44Logo`), best first.
+#[cfg(test)]
 fn rank_mrt_asset_candidates(
     base_stem: &str,
     candidates: &[PathBuf],
@@ -2435,17 +2907,32 @@ fn get_class_long_ptr(hwnd: HWND, index: GET_CLASS_LONG_INDEX) -> usize {
     }
 }
 
-/// Extracts an application icon directly from a live top-level HWND via bounded
-/// `SendMessageTimeoutW(WM_GETICON)` and `GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`.
-/// Rejects 0-alpha blank icons and normalizes to `size x size`.
-pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<(u32, u32, Vec<u8>)> {
-    if hwnd == 0 || size == 0 || size > MAX_DIM {
-        return None;
+/// Decodes every icon a window exposes and keeps the largest one.
+///
+/// `WM_GETICON(ICON_BIG)` is only answered after a window has applied its icon,
+/// so a freshly created window can report null there (or only a 16 px
+/// `ICON_SMALL2`) while its 32 px class icon is already set. Taking the first
+/// decodable source would freeze that low-resolution choice in the dock's icon
+/// cache; collecting all of them lets the caller see the native size and retry
+/// once the window publishes a bigger frame. Stops early as soon as a source
+/// reaches `wanted`, the normal case, so a 256 px `ICON_BIG` costs one decode.
+fn largest_hwnd_icon(handle: HWND, wanted: u32) -> Option<RawIcon> {
+    fn consider(best: &mut Option<RawIcon>, hicon: HICON, wanted: u32) -> bool {
+        if let Some(icon) = hicon_to_bgra(hicon) {
+            let edge = icon.width.max(icon.height);
+            if best.as_ref().is_none_or(|b| edge > b.width.max(b.height)) {
+                *best = Some(icon);
+            }
+        }
+        best.as_ref()
+            .is_some_and(|b| b.width.max(b.height) >= wanted)
     }
-    let handle = hwnd as HWND;
+
+    let mut best: Option<RawIcon> = None;
     // SAFETY: bounded timeout messages & class queries; returned HICONs are owned by the window
     // and must NOT be destroyed by us.
     unsafe {
+        let mut big_icon_seen = false;
         for wparam in [ICON_BIG as usize, ICON_SMALL2 as usize, ICON_SMALL as usize] {
             let mut result: usize = 0;
             let sent = SendMessageTimeoutW(
@@ -2458,25 +2945,60 @@ pub fn extract_hwnd_icon_bgra(hwnd: isize, size: u32) -> Option<(u32, u32, Vec<u
                 &mut result,
             );
             if sent != 0 && result != 0 {
-                let hicon = result as HICON;
-                if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
-                {
-                    return Some(raw_to_tuple(icon));
+                if wparam == ICON_BIG as usize {
+                    big_icon_seen = true;
+                }
+                if consider(&mut best, result as HICON, wanted) {
+                    break;
                 }
             }
         }
-        for index in [GCLP_HICON, GCLP_HICONSM] {
-            let result = get_class_long_ptr(handle, index);
-            if result != 0 {
-                let hicon = result as HICON;
-                if let Some(icon) = hicon_to_bgra(hicon).and_then(|r| normalize_to_square(r, size))
-                {
-                    return Some(raw_to_tuple(icon));
+        if best.as_ref().is_none_or(|b| b.width.max(b.height) < wanted) {
+            for index in [GCLP_HICON, GCLP_HICONSM] {
+                let result = get_class_long_ptr(handle, index);
+                if result != 0 && consider(&mut best, result as HICON, wanted) {
+                    break;
+                }
+            }
+        }
+        // An absent `ICON_BIG` means the window has not applied its icon yet
+        // (a window that intentionally has only a small icon still answers),
+        // so poll briefly instead of freezing a small frame into the cache.
+        if !big_icon_seen && best.as_ref().is_none_or(|b| b.width.max(b.height) < wanted) {
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let mut result: usize = 0;
+                let sent = SendMessageTimeoutW(
+                    handle,
+                    WM_GETICON,
+                    ICON_BIG as usize,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    HWND_ICON_TIMEOUT_MS,
+                    &mut result,
+                );
+                if sent != 0 && result != 0 && consider(&mut best, result as HICON, wanted) {
+                    break;
                 }
             }
         }
     }
-    None
+    best
+}
+
+/// Extracts an application icon directly from a live top-level HWND via bounded
+/// `SendMessageTimeoutW(WM_GETICON)` and `GetClassLongPtrW(GCLP_HICON / GCLP_HICONSM)`.
+/// Rejects 0-alpha blank icons and normalizes to `size x size` without ever
+/// upscaling: a result smaller than `size` is provisional and callers may retry
+/// once the window exposes a larger frame. The returned [`RawIcon`] shares its
+/// pixel buffer with the caller instead of copying it. `exe` is the window's
+/// program file, used only for a sharper frame of the same icon.
+pub fn extract_hwnd_icon_bgra(hwnd: isize, exe: Option<&str>, size: u32) -> Option<RawIcon> {
+    if hwnd == 0 || size == 0 || size > MAX_DIM {
+        return None;
+    }
+    let icon = largest_hwnd_icon(hwnd as HWND, size)?;
+    window_artwork(icon, exe, size)
 }
 
 // ============================================================================================
@@ -2518,8 +3040,9 @@ fn fetch_generic_shell_icon(dummy_name: &str, attributes: u32, size: u32) -> Opt
 }
 
 /// Returns an instant, extension-cached generic icon using `SHGFI_USEFILEATTRIBUTES`
-/// (zero disk reads, zero OneDrive hydration).
-pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, u32, Vec<u8>)> {
+/// (zero disk reads, zero OneDrive hydration). The cached buffer is shared with
+/// the caller through [`RawIcon`], not copied.
+pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<RawIcon> {
     let key = generic_extension_key(path, is_dir);
     let cached = generic_icon_cache()
         .read()
@@ -2527,7 +3050,7 @@ pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, 
         .get(&key)
         .cloned();
     if let Some(cached) = cached {
-        return Some(raw_to_tuple(cached));
+        return Some(cached);
     }
 
     let extracted = if is_dir {
@@ -2547,7 +3070,7 @@ pub fn instant_generic_icon_for_path(path: &Path, is_dir: bool) -> Option<(u32, 
         let mut guard = lock_bounded_cache_write(generic_icon_cache());
         guard.insert(key, extracted.clone());
     }
-    Some(raw_to_tuple(extracted))
+    Some(extracted)
 }
 
 // ============================================================================================
@@ -2570,7 +3093,7 @@ pub fn run_worker() {
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let mut writer = stdout.lock();
     let mut line = String::new();
     while reader.read_line(&mut line).unwrap_or(0) > 0 {
@@ -2606,6 +3129,8 @@ struct Worker {
     child: Child,
     stdin: Option<ChildStdin>,
     rx: mpsc::Receiver<Result<Option<RawIcon>, ()>>,
+    /// Set once the process answered at all; its start-up is over.
+    started: bool,
 }
 
 /// Terminates and reaps a child that cannot be handed to `Worker`. `Child`'s
@@ -2691,6 +3216,7 @@ impl Worker {
             child,
             stdin: Some(stdin),
             rx,
+            started: false,
         })
     }
 
@@ -2703,6 +3229,20 @@ impl Worker {
         if spec.contains(['\r', '\n', '\t']) {
             return Ok(None);
         }
+        if !self.started {
+            // An empty spec is answered with a miss as soon as the worker is up.
+            self.round_trip("", size, WORKER_START_DEADLINE)?;
+            self.started = true;
+        }
+        self.round_trip(spec, size, deadline)
+    }
+
+    fn round_trip(
+        &mut self,
+        spec: &str,
+        size: u32,
+        deadline: Duration,
+    ) -> Result<Option<RawIcon>, WorkerError> {
         let stdin = self.stdin.as_mut().ok_or(WorkerError::Disconnected)?;
         writeln!(stdin, "{size}\t{spec}").map_err(|_| WorkerError::Disconnected)?;
         stdin.flush().map_err(|_| WorkerError::Disconnected)?;
@@ -2724,10 +3264,88 @@ impl Drop for Worker {
     }
 }
 
+/// Idle extractor processes kept for reuse. Resolving a batch of icons used to
+/// pay one process create + image-load + COM preamble per `resolve_first_valid`
+/// call; a worker is single-request-at-a-time, so at most this many idle ones
+/// are enough to cover the dock, flyout and editor threads without retaining an
+/// unbounded set of child processes.
+const WORKER_POOL_CAPACITY: usize = 2;
+
+#[derive(Default)]
+struct WorkerPool {
+    idle: Vec<Worker>,
+}
+
+static WORKER_POOL: Mutex<WorkerPool> = Mutex::new(WorkerPool { idle: Vec::new() });
+
+/// A worker borrowed from [`WORKER_POOL`] for the duration of one resolve call.
+/// The process is spawned lazily on the first cache miss and recycled on drop;
+/// a timed-out or disconnected worker is discarded (killed and reaped) so the
+/// next request always starts on a fresh request/response stream.
+struct WorkerLease {
+    worker: Option<Worker>,
+}
+
+impl WorkerLease {
+    fn new() -> Self {
+        Self { worker: None }
+    }
+
+    fn get_or_spawn(&mut self) -> Option<&mut Worker> {
+        if self.worker.is_none() {
+            let idle = WORKER_POOL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .idle
+                .pop();
+            self.worker = idle.or_else(Worker::spawn);
+        }
+        self.worker.as_mut()
+    }
+
+    /// Drops the current process; its `Drop` terminates and reaps the child.
+    fn discard(&mut self) {
+        self.worker = None;
+    }
+}
+
+impl Drop for WorkerLease {
+    fn drop(&mut self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let mut pool = WORKER_POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.idle.len() < WORKER_POOL_CAPACITY {
+            pool.idle.push(worker);
+        }
+    }
+}
+
 /// Decodes an image file (PNG/ICO/JPG/BMP) into straight BGRA32, validates visible pixels,
 /// and normalizes it onto a square `size x size` canvas.
 fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
-    let decoded = image::open(path).ok()?.to_rgba8();
+    if std::fs::metadata(path).ok()?.len() > MAX_DECODE_FILE_BYTES {
+        return None;
+    }
+    let format = image::ImageFormat::from_path(path).ok()?;
+    let (header_w, header_h) = {
+        let mut header_reader = image::ImageReader::open(path).ok()?;
+        header_reader.set_format(format);
+        header_reader.into_dimensions().ok()?
+    };
+    if header_w == 0 || header_h == 0 || header_w > MAX_DECODE_DIM || header_h > MAX_DECODE_DIM {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(path).ok()?;
+    reader.set_format(format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIM);
+    limits.max_image_height = Some(MAX_DECODE_DIM);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?.to_rgba8();
     let (width, height) = decoded.dimensions();
     if width == 0 || height == 0 {
         return None;
@@ -2774,30 +3392,46 @@ fn decode_image_file(path: &Path, size: u32) -> Option<RawIcon> {
     )
 }
 
-fn fetch_from_worker_sized(worker: &mut Option<Worker>, spec: &str, size: u32) -> Option<RawIcon> {
-    for _ in 0..2 {
-        if worker.is_none() {
-            *worker = Worker::spawn();
+/// The worker's extraction tiers already normalize to a square `size x size`
+/// canvas, so a frame honouring that contract is returned as-is instead of
+/// being normalized (alpha scan, premultiply, resample) a second time in the
+/// parent. A misbehaving worker frame is still rejected.
+fn accept_worker_icon(icon: Option<RawIcon>, size: u32) -> Option<RawIcon> {
+    icon.filter(|raw| raw.width == size && raw.height == size)
+}
+
+fn fetch_from_worker_sized(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<RawIcon> {
+    fetch_from_worker(worker, spec, size, Worker::spawn)
+}
+
+fn fetch_from_worker(
+    worker: &mut WorkerLease,
+    spec: &str,
+    size: u32,
+    spawn: fn() -> Option<Worker>,
+) -> Option<RawIcon> {
+    for retry in [false, true] {
+        if retry {
+            // Idle workers can all be gone at once, so the second try never takes another one.
+            worker.worker = spawn();
         }
-        let active = worker.as_mut()?;
-        match active.request_sized(spec, size, WORKER_REQUEST_DEADLINE) {
-            Ok(icon) => return icon.and_then(|raw| normalize_to_square(raw, size)),
+        let outcome = worker
+            .get_or_spawn()?
+            .request_sized(spec, size, WORKER_REQUEST_DEADLINE);
+        match outcome {
+            Ok(icon) => return accept_worker_icon(icon, size),
             Err(WorkerError::Timeout) => {
                 // Kill the stalled worker and do not waste another deadline on the same item.
-                *worker = None;
+                worker.discard();
                 return None;
             }
-            Err(WorkerError::Disconnected) => *worker = None,
+            Err(WorkerError::Disconnected) => worker.discard(),
         }
     }
     None
 }
 
-fn resolve_single_with_worker(
-    worker: &mut Option<Worker>,
-    spec: &str,
-    size: u32,
-) -> Option<RawIcon> {
+fn resolve_single_with_worker(worker: &mut WorkerLease, spec: &str, size: u32) -> Option<RawIcon> {
     let trimmed = spec.trim();
     if trimmed.is_empty() || size == 0 || size > MAX_DIM {
         return None;
@@ -2809,29 +3443,34 @@ fn resolve_single_with_worker(
         insert_memory_cache(trimmed, size, &cached);
         return Some(cached);
     }
+    let source_state = fingerprint(trimmed);
     let extracted = fetch_from_worker_sized(worker, trimmed, size)?;
-    write_cached_sized(trimmed, size, &extracted);
+    if let Some(fp) = source_state {
+        write_cached_sized(trimmed, size, fp, &extracted);
+    }
     insert_memory_cache(trimmed, size, &extracted);
     Some(extracted)
 }
 
 /// Resolves the first candidate spec that yields a valid visible icon at `size x size`.
-pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub fn resolve_first_valid(specs: &[String], size: u32) -> Option<RawIcon> {
+    resolve_ranked(specs, size).map(|(_, icon)| icon)
+}
+
+/// Like [`resolve_first_valid`], together with the index of the candidate that answered.
+pub fn resolve_ranked(specs: &[String], size: u32) -> Option<(usize, RawIcon)> {
     if specs.is_empty() || size == 0 || size > MAX_DIM {
         return None;
     }
-    let mut worker: Option<Worker> = None;
-    for spec in specs {
-        if let Some(icon) = resolve_single_with_worker(&mut worker, spec, size) {
-            return Some(raw_to_tuple(icon));
-        }
-    }
-    None
+    let mut worker = WorkerLease::new();
+    specs.iter().enumerate().find_map(|(rank, spec)| {
+        resolve_single_with_worker(&mut worker, spec, size).map(|icon| (rank, icon))
+    })
 }
 
 pub fn resolve_batch_raw(specs: &[String]) -> HashMap<String, Option<RawIcon>> {
     let mut result = HashMap::with_capacity(specs.len());
-    let mut worker: Option<Worker> = None;
+    let mut worker = WorkerLease::new();
 
     for spec in specs {
         if result.contains_key(spec) {
@@ -2853,7 +3492,7 @@ pub fn resolve_batch_with_fallback(
     if size == 0 || size > MAX_DIM {
         return result;
     }
-    let mut worker: Option<Worker> = None;
+    let mut worker = WorkerLease::new();
 
     for spec in specs {
         if result.contains_key(spec) {
@@ -2870,15 +3509,8 @@ pub fn resolve_batch_with_fallback(
         let (path_str, _) = split_icon_location(trimmed);
         let path = Path::new(path_str);
         let is_dir = path.is_dir();
-        if let Some((w, h, pixels)) = instant_generic_icon_for_path(path, is_dir)
-            && let Some(normalized) = normalize_to_square(
-                RawIcon {
-                    width: w,
-                    height: h,
-                    pixels: Arc::from(pixels),
-                },
-                size,
-            )
+        if let Some(icon) = instant_generic_icon_for_path(path, is_dir)
+            && let Some(normalized) = normalize_to_square(icon, size)
         {
             result.insert(spec.clone(), raw_to_tuple(normalized));
         }
@@ -3003,14 +3635,15 @@ mod bounded_cache_tests {
 
     #[test]
     fn negative_process_icon_entries_count_zero_bytes() {
-        let mut cache: BoundedIconCache<Option<RawIcon>> = BoundedIconCache::new(8, 1024);
-        cache.insert("missing.exe".to_owned(), None);
-        cache.insert("present.exe".to_owned(), Some(icon(32)));
+        let mut cache = BoundedIconCache::new(8, 1024);
+        let missing = || ProcessIconSlot::Missing(Instant::now());
+        cache.insert("missing.exe".to_owned(), missing());
+        cache.insert("present.exe".to_owned(), ProcessIconSlot::Found(icon(32)));
         assert_eq!(cache.retained_bytes(), 32);
         assert!(
             cache
                 .get("missing.exe")
-                .is_some_and(|entry| entry.is_none())
+                .is_some_and(|entry| matches!(entry, ProcessIconSlot::Missing(_)))
         );
     }
 
@@ -3068,21 +3701,23 @@ mod bounded_cache_tests {
     }
 
     #[test]
-    fn option_cache_reinserting_some_and_none_tracks_bytes_accurately() {
-        let mut cache: BoundedIconCache<Option<RawIcon>> = BoundedIconCache::new(4, 64);
-        cache.insert("app.exe".to_owned(), None);
-        cache.insert("other.exe".to_owned(), Some(icon(24)));
+    fn process_cache_reinserting_found_and_missing_tracks_bytes_accurately() {
+        let mut cache = BoundedIconCache::new(4, 64);
+        let found = |bytes| ProcessIconSlot::Found(icon(bytes));
+        let missing = || ProcessIconSlot::Missing(Instant::now());
+        cache.insert("app.exe".to_owned(), missing());
+        cache.insert("other.exe".to_owned(), found(24));
         assert_eq!(cache.retained_bytes(), 24);
 
-        cache.insert("app.exe".to_owned(), Some(icon(32)));
+        cache.insert("app.exe".to_owned(), found(32));
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.retained_bytes(), 56);
 
-        cache.insert("app.exe".to_owned(), Some(icon(16)));
+        cache.insert("app.exe".to_owned(), found(16));
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.retained_bytes(), 40);
 
-        cache.insert("app.exe".to_owned(), None);
+        cache.insert("app.exe".to_owned(), missing());
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.retained_bytes(), 24);
     }
@@ -3234,5 +3869,72 @@ mod bounded_cache_tests {
         let _ = fs::remove_dir_all(&tmp);
 
         assert_eq!(resolved, Some(exe_path));
+    }
+
+    #[test]
+    fn select_best_icon_frame_edge_prefers_largest_for_dock_sizes_and_hinted_for_small() {
+        let frames = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+        // Dock sizes (> 32 px) prefer the largest native frame so Lanczos3 downscales once.
+        assert_eq!(select_best_icon_frame_edge(&frames, 48), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 64), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 96), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 128), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 192), Some(256));
+        assert_eq!(select_best_icon_frame_edge(&frames, 256), Some(256));
+
+        // Legacy icons without a 256 px frame pick their native max instead of GDI upscaling.
+        assert_eq!(select_best_icon_frame_edge(&[16, 32, 48], 96), Some(48));
+
+        // Small UI sizes (<= 32 px) preserve hinted small frames.
+        assert_eq!(select_best_icon_frame_edge(&frames, 16), Some(16));
+        assert_eq!(select_best_icon_frame_edge(&frames, 20), Some(20));
+        assert_eq!(select_best_icon_frame_edge(&frames, 32), Some(32));
+        assert_eq!(select_best_icon_frame_edge(&[16, 48, 256], 24), Some(48));
+        assert_eq!(select_best_icon_frame_edge(&[16], 32), Some(16));
+        assert_eq!(select_best_icon_frame_edge(&[], 64), None);
+    }
+
+    #[test]
+    fn parse_ico_and_group_icon_frame_edges_decode_zero_as_256() {
+        // ICONDIR header (count = 2) + 2 x 16-byte entries (32x32 and 0x0 -> 256).
+        let mut ico = vec![0u8; 6 + 2 * 16];
+        ico[2] = 1; // type = ICON
+        ico[4] = 2; // count = 2
+        ico[6] = 32;
+        ico[7] = 32;
+        ico[22] = 0;
+        ico[23] = 0;
+        assert_eq!(parse_ico_frame_edges(&ico), vec![32, 256]);
+
+        // GRPICONDIR header (count = 2) + 2 x 14-byte entries (48x48 and 0x0 -> 256).
+        let mut grp = vec![0u8; 6 + 2 * 14];
+        grp[2] = 1;
+        grp[4] = 2;
+        grp[6] = 48;
+        grp[7] = 48;
+        grp[20] = 0;
+        grp[21] = 0;
+        assert_eq!(parse_group_icon_frame_edges(&grp), vec![48, 256]);
+
+        // Invalid header returns empty.
+        assert_eq!(parse_ico_frame_edges(&[0, 0, 2, 0, 1, 0]).len(), 0);
+    }
+
+    #[test]
+    fn embedded_opentaskbar_ico_contains_all_expected_crisp_frames() {
+        let ico_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("opentaskbar-app")
+            .join("resources")
+            .join("OpenTaskBar.ico");
+        let bytes = fs::read(&ico_path).expect("read OpenTaskBar.ico");
+        let edges = parse_ico_frame_edges(&bytes);
+        assert_eq!(edges, vec![16, 20, 24, 32, 40, 48, 64, 96, 128, 256]);
+        let ico_str = ico_path.to_string_lossy();
+        for target in [64u32, 96, 128, 256] {
+            let extracted = extract_private_icon(&ico_str, target)
+                .unwrap_or_else(|| panic!("extract OpenTaskBar.ico at {target}px"));
+            assert_eq!((extracted.width, extracted.height), (target, target));
+        }
     }
 }

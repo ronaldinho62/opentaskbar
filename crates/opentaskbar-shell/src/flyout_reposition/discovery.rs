@@ -11,15 +11,19 @@ use opentaskbar_core::wide;
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromRect,
+    COMPLEXREGION, GetMonitorInfoW, GetWindowRgnBox, HMONITOR, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow, SIMPLEREGION,
 };
 use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetSystemMetrics, GetWindowRect,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SetWindowPos,
+    EnumWindows, FindWindowExW, FindWindowW, GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_ASYNCWINDOWPOS, SetWindowPos,
 };
 
 use super::model::{
@@ -133,12 +137,23 @@ fn pid_is_start_host(pid: u32) -> bool {
     process_exe_cached(pid).is_some_and(|exe| exe_is_start_host(&exe))
 }
 
-/// A move target must be live, visible, uncloaked and owned by the dedicated
-/// Start process. ShellExperienceHost owns other overlays, not Start on the
-/// supported Windows versions. The title is never part of window identity.
+/// A move target must be live, visible, uncloaked and owned by one of the
+/// exact host executables. Re-checked immediately before every
+/// `SetWindowPos`, so a handle recycled after discovery can never authorize
+/// moving an unrelated process's window. The title is never part of window
+/// identity.
+#[must_use]
+pub(crate) fn is_valid_host_hwnd(hwnd: usize, exe_names: &[&str]) -> bool {
+    is_window_live(hwnd)
+        && process_exe_cached(window_pid(hwnd)).is_some_and(|exe| exe_name_matches(&exe, exe_names))
+}
+
+/// Start's [`is_valid_host_hwnd`]: only the dedicated Start process owns the
+/// window we may move. ShellExperienceHost owns other overlays, not Start on
+/// the supported Windows versions.
 #[must_use]
 pub fn is_valid_hwnd(hwnd: usize) -> bool {
-    is_window_live(hwnd) && pid_is_start_host(window_pid(hwnd))
+    is_valid_host_hwnd(hwnd, &[START_MENU_EXE])
 }
 pub(crate) fn window_rect(hwnd: usize) -> Option<RECT> {
     if hwnd == 0 {
@@ -276,22 +291,27 @@ fn find_core_windows(exe_names: &[&str]) -> Vec<usize> {
     }
     windows
 }
+/// Exact executable file name match, never a partial suffix.
+fn exe_name_matches(exe: &str, exe_names: &[&str]) -> bool {
+    let name = flyout_writer::exe_file_name(exe)
+        .trim()
+        .to_ascii_lowercase();
+    exe_names.iter().any(|candidate| name == *candidate)
+}
+
 /// True when `hwnd` belongs to one of the exact host executable names. Unlike
 /// a class/title match this cannot authorize moving a recycled handle owned by
-/// an unrelated process.
-fn window_belongs_to(hwnd: usize, exe_names: &[&str]) -> bool {
+/// an unrelated process. Does not require the window to be visible: callers
+/// restoring a cached, intentionally cloaked host combine it with their own
+/// liveness policy.
+pub(crate) fn window_belongs_to(hwnd: usize, exe_names: &[&str]) -> bool {
     let mut pid = 0u32;
     // SAFETY: querying the PID of a handle discovered in this enumeration pass.
     unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
     if pid == 0 {
         return false;
     }
-    process_exe(pid).is_some_and(|exe| {
-        let name = flyout_writer::exe_file_name(&exe)
-            .trim()
-            .to_ascii_lowercase();
-        exe_names.iter().any(|candidate| name == *candidate)
-    })
+    process_exe(pid).is_some_and(|exe| exe_name_matches(&exe, exe_names))
 }
 
 /// Finds Search windows with the same PID check the journal writer uses. The
@@ -307,10 +327,60 @@ pub(crate) fn find_search_windows() -> Vec<usize> {
     windows
 }
 
-/// Returns the largest currently live Search flyout window, if any.
+/// The active input queue can focus a child or owned popup. Always move
+/// its validated Search host, never a different panel that happens to be
+/// larger or already on the destination monitor.
+fn search_input_host(candidates: &[usize]) -> Option<usize> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: query the foreground queue without attaching to it. Ancestor
+    // handles are only compared with process-validated Search candidates.
+    unsafe {
+        let focus = if GetGUIThreadInfo(0, &raw mut gui) != 0 && !gui.hwndFocus.is_null() {
+            gui.hwndFocus
+        } else {
+            GetForegroundWindow()
+        };
+        [
+            focus,
+            GetAncestor(focus, GA_ROOT),
+            GetAncestor(focus, GA_ROOTOWNER),
+        ]
+        .into_iter()
+        .map(|hwnd| hwnd as usize)
+        .find(|hwnd| candidates.contains(hwnd))
+    }
+}
+
+pub(crate) fn active_search_window() -> Option<usize> {
+    search_input_host(&find_search_windows())
+}
+
+pub(crate) fn find_search_window_for_anchor(anchor: Anchor) -> Option<usize> {
+    let mut candidates = find_search_windows();
+    if let Some(active) = search_input_host(&candidates) {
+        return Some(active);
+    }
+    if candidates.len() > 1 {
+        let target = monitor_work_area(anchor)?.0;
+        // SAFETY: invalidated candidates yield a null monitor.
+        candidates.retain(|&hwnd| unsafe {
+            MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONULL) == target
+        });
+    }
+    largest_window(candidates)
+}
+
+/// Prefer the host receiving keyboard input for close and state queries.
 #[must_use]
 pub fn find_search_window() -> Option<usize> {
-    largest_window(find_search_windows())
+    let candidates = find_search_windows();
+    search_input_host(&candidates).or_else(|| largest_window(candidates))
 }
 
 /// Control Center is a specific window class; the PID check keeps a spoofed
@@ -329,7 +399,15 @@ pub(crate) fn find_control_center_window() -> Option<usize> {
         .is_some_and(|r| rect_area(r) > 0)
         .then_some(hwnd as usize)
 }
-pub(crate) fn work_area(anchor: Anchor) -> Anchor {
+/// The region is in window-local device pixels, even for a shifted canvas.
+pub(crate) fn window_region(hwnd: usize) -> Option<RECT> {
+    let mut bounds = RECT::default();
+    // SAFETY: the output is writable and a stale HWND returns ERROR.
+    let kind = unsafe { GetWindowRgnBox(hwnd as HWND, &mut bounds) };
+    matches!(kind, SIMPLEREGION | COMPLEXREGION).then_some(bounds)
+}
+
+fn monitor_work_area(anchor: Anchor) -> Option<(HMONITOR, Anchor)> {
     let rect = RECT {
         left: anchor.left,
         top: anchor.top,
@@ -345,13 +423,34 @@ pub(crate) fn work_area(anchor: Anchor) -> Anchor {
             && GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) == TRUE
         {
             let work = info.monitorInfo.rcWork;
-            return Anchor {
+            let area = Anchor {
                 left: work.left,
                 top: work.top,
                 right: work.right,
                 bottom: work.bottom,
             };
+            return area.is_valid().then_some((monitor, area));
         }
+        None
+    }
+}
+
+/// Resolve the work area and Windows DPI from the physical anchor, even when
+/// the native host still lives on another monitor.
+pub(crate) fn anchor_display(anchor: Anchor) -> Option<(Anchor, u32)> {
+    let (monitor, work) = monitor_work_area(anchor)?;
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: monitor comes from MonitorFromRect and both outputs are writable.
+    let status = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    (status == 0 && x > 0).then_some((work, x))
+}
+
+pub(crate) fn work_area(anchor: Anchor) -> Anchor {
+    if let Some((_, work)) = monitor_work_area(anchor) {
+        return work;
+    }
+    // SAFETY: these system metrics take no pointers.
+    unsafe {
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
         Anchor {
@@ -369,6 +468,27 @@ pub(crate) fn apply_position(hwnd: usize, x: i32, y: i32) -> bool {
     }
     // SAFETY: position-only update with no resize, Z-order or focus change.
     unsafe { SetWindowPos(hwnd as HWND, std::ptr::null_mut(), x, y, 0, 0, SWP_FLAGS) == TRUE }
+}
+
+/// Position-only move that hands the request to the target thread instead of
+/// waiting for it. Used from the low-level keyboard hook, which must return
+/// within `LowLevelHooksTimeout` even when the Start host is busy.
+pub(crate) fn apply_position_async(hwnd: usize, x: i32, y: i32) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: position-only update; ASYNC never blocks on the target thread.
+    unsafe {
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_FLAGS | SWP_ASYNCWINDOWPOS,
+        ) == TRUE
+    }
 }
 /// Picks the largest live window (the reference `OrderByDescending(area).First()`).
 pub(crate) fn largest_window(candidates: Vec<usize>) -> Option<usize> {

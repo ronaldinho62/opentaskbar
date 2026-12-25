@@ -113,6 +113,66 @@ fn clipboard_history_rejects_unbounded_content_and_clear_removes_pins_too() {
 }
 
 #[test]
+fn clipboard_entry_delete_removes_single_item_and_persists() {
+    let path = temp_file("widget-data.json");
+    let mut data = LocalWidgetData::default();
+    let mut ids = [0u64; 3];
+    for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+        if let Ok(id) = data.add_clipboard_entry(
+            ClipboardEntryContent::Text(text.to_owned()),
+            None,
+            index as u64 + 1,
+            MAX_CLIPBOARD_HISTORY_ITEMS,
+        ) {
+            ids[index] = id;
+        }
+    }
+    assert!(
+        ids.iter().all(|id| *id != 0),
+        "all three clipboard entries should be captured"
+    );
+
+    assert!(data.delete_clipboard_entry(ids[1]).is_ok());
+    let remaining: Vec<u64> = data
+        .clipboard_history_entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.contains(&ids[0]));
+    assert!(remaining.contains(&ids[2]));
+    assert!(!remaining.contains(&ids[1]));
+
+    assert_eq!(
+        data.delete_clipboard_entry(u64::MAX)
+            .map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+
+    assert!(save_to(&path, &data).is_ok());
+    let reloaded_ids: Vec<u64> = load_from(&path)
+        .map(|loaded| {
+            loaded
+                .clipboard_history_entries()
+                .iter()
+                .map(|entry| entry.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        reloaded_ids.len(),
+        2,
+        "saved store should keep the two remaining entries"
+    );
+    assert!(reloaded_ids.contains(&ids[0]));
+    assert!(reloaded_ids.contains(&ids[2]));
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::remove_dir_all(parent);
+    }
+}
+
+#[test]
 fn clipboard_history_shrinks_to_a_lowered_limit_without_evicting_pins() {
     let mut data = LocalWidgetData::default();
     data.add_clipboard_entry(
@@ -402,8 +462,12 @@ fn update_from_reloads_latest_data_instead_of_overwriting_a_concurrent_writer() 
     // Writer B held an older (empty) snapshot; committing through `update_from`
     // re-reads A's record under the lock instead of replacing the file with B's
     // stale copy, so A's note survives B's edit.
-    let b_id =
-        update_from(&path, |data| data.add_task("From B".to_owned(), 2)).expect("writer B task");
+    let mut b_data = LocalWidgetData::default();
+    let mut b_stamp = None;
+    let b_id = update_from(&path, &mut b_data, &mut b_stamp, |data| {
+        data.add_task("From B".to_owned(), 2)
+    })
+    .expect("writer B task");
     let loaded = load_from(&path).expect("merged data loads");
     assert_eq!(loaded.notes().len(), 1);
     assert_eq!(loaded.notes()[0].title, "From A");
@@ -411,6 +475,96 @@ fn update_from_reloads_latest_data_instead_of_overwriting_a_concurrent_writer() 
     assert_eq!(loaded.tasks()[0].id, b_id);
     // The save went through the settings-style lock file next to the data file.
     assert!(path.with_file_name(".widget-data.json.lock").exists());
+
+    let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
+}
+
+#[test]
+fn update_from_reuses_the_cached_snapshot_only_while_the_file_matches() {
+    let path = temp_file("widget-data.json");
+    let mut data = LocalWidgetData::default();
+    let mut stamp = None;
+    update_from(&path, &mut data, &mut stamp, |data| {
+        data.add_task("First".to_owned(), 1)
+    })
+    .expect("first transaction");
+    let cached_stamp = stamp.expect("a successful save stamps the file");
+    assert_eq!(stamp, Some(cached_stamp));
+    update_from(&path, &mut data, &mut stamp, |data| {
+        data.add_task("Second".to_owned(), 2)
+    })
+    .expect("second transaction reuses the cached snapshot");
+    assert_eq!(load_from(&path).expect("saved data").tasks().len(), 2);
+
+    // An external writer replaces the file: the cached stamp no longer matches,
+    // so its records are re-read before the edit instead of being overwritten.
+    let mut external = LocalWidgetData::default();
+    external
+        .add_note("External".to_owned(), String::new(), 3)
+        .expect("external note");
+    save_to(&path, &external).expect("external save");
+    update_from(&path, &mut data, &mut stamp, |data| {
+        data.add_task("Third".to_owned(), 4)
+    })
+    .expect("third transaction reloads the external file");
+
+    let loaded = load_from(&path).expect("merged data loads");
+    assert_eq!(loaded.notes().len(), 1, "external record must survive");
+    assert_eq!(
+        loaded.tasks().len(),
+        1,
+        "stale cached tasks must not return"
+    );
+    assert_eq!(loaded.tasks()[0].title, "Third");
+
+    let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
+}
+
+#[test]
+fn failed_edit_leaves_the_cached_snapshot_unchanged() {
+    let path = temp_file("widget-data.json");
+    let mut data = LocalWidgetData::default();
+    let mut stamp = None;
+    update_from(&path, &mut data, &mut stamp, |data| {
+        data.add_note("Kept".to_owned(), String::new(), 1)
+    })
+    .expect("seed note");
+
+    let failed = update_from::<()>(&path, &mut data, &mut stamp, |data| {
+        data.add_task("Partially applied".to_owned(), 2)?;
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "rejected"))
+    });
+    assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(data.tasks(), [], "the failed edit must not be published");
+    assert_eq!(data.notes().len(), 1);
+
+    let loaded = load_from(&path).expect("file unchanged");
+    assert_eq!(loaded.tasks(), [], "the failed edit must not persist");
+    assert_eq!(loaded.notes().len(), 1);
+
+    let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
+}
+
+#[test]
+fn data_file_stamp_changes_after_a_save() {
+    let path = temp_file("widget-data.json");
+    let (_, missing) = load_with_stamp(&path).expect("missing file loads");
+    assert_eq!(missing, Some(DataFileStamp::Missing));
+
+    save_to(&path, &LocalWidgetData::default()).expect("create the data file");
+    let (_, present) = load_with_stamp(&path).expect("created file loads");
+    let present = present.expect("a stable file has a stamp");
+    assert_ne!(present, DataFileStamp::Missing);
+
+    let mut external = LocalWidgetData::default();
+    external.add_task("Changed".to_owned(), 1).expect("task");
+    save_to(&path, &external).expect("replace the data file");
+    let (_, replaced) = load_with_stamp(&path).expect("replaced file loads");
+    assert_ne!(
+        replaced,
+        Some(present),
+        "a save must invalidate the old stamp"
+    );
 
     let _ = fs::remove_dir_all(path.parent().expect("temp file parent"));
 }

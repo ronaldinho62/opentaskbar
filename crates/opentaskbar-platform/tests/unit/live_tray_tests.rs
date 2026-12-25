@@ -62,6 +62,112 @@ fn parse_shell_tray_data_rejects_bad_signature_and_truncated_buffers() {
 }
 
 #[test]
+fn native_packet_offsets_match_windows_bindings() {
+    use std::mem::{offset_of, size_of};
+    use windows_sys::Win32::UI::Shell::NOTIFYICONDATAW;
+
+    let layout = if size_of::<usize>() == 8 {
+        assert_eq!(size_of::<NOTIFYICONDATAW>(), 976);
+        TRAY_PACKET_64
+    } else {
+        assert_eq!(size_of::<NOTIFYICONDATAW>(), 956);
+        TRAY_PACKET_32
+    };
+    assert_eq!(layout.hwnd, 8 + offset_of!(NOTIFYICONDATAW, hWnd));
+    assert_eq!(layout.uid, 8 + offset_of!(NOTIFYICONDATAW, uID));
+    assert_eq!(layout.flags, 8 + offset_of!(NOTIFYICONDATAW, uFlags));
+    assert_eq!(
+        layout.callback,
+        8 + offset_of!(NOTIFYICONDATAW, uCallbackMessage)
+    );
+    assert_eq!(layout.icon, 8 + offset_of!(NOTIFYICONDATAW, hIcon));
+    assert_eq!(layout.tip, 8 + offset_of!(NOTIFYICONDATAW, szTip));
+    assert_eq!(layout.state, 8 + offset_of!(NOTIFYICONDATAW, dwState));
+    assert_eq!(
+        layout.state_mask,
+        8 + offset_of!(NOTIFYICONDATAW, dwStateMask)
+    );
+    assert_eq!(layout.version, 8 + offset_of!(NOTIFYICONDATAW, Anonymous));
+    assert_eq!(layout.guid, 8 + offset_of!(NOTIFYICONDATAW, guidItem));
+}
+
+#[test]
+fn parse_native_64_bit_packet_uses_aligned_fields() {
+    // Offsets are from the 64-bit NOTIFYICONDATAW layout, including the
+    // eight-byte shell header and alignment padding.
+    let mut packet = vec![0u8; 984];
+    packet[0..4].copy_from_slice(&SHELL_TRAY_SIGNATURE.to_le_bytes());
+    packet[4..8].copy_from_slice(&NIM_SETVERSION.to_le_bytes());
+    packet[8..12].copy_from_slice(&976u32.to_le_bytes());
+    packet[16..24].copy_from_slice(&0x1234_5678_u64.to_le_bytes());
+    packet[24..28].copy_from_slice(&7u32.to_le_bytes());
+    packet[28..32]
+        .copy_from_slice(&(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE | NIF_GUID).to_le_bytes());
+    packet[32..36].copy_from_slice(&0x8001u32.to_le_bytes());
+    packet[40..48].copy_from_slice(&0x8765_4321_u64.to_le_bytes());
+    packet[48..52].copy_from_slice(&[b'T', 0, b'S', 0]);
+    packet[304..308].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
+    packet[308..312].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
+    packet[824..828].copy_from_slice(&NOTIFYICON_VERSION_4.to_le_bytes());
+    packet[960..976].copy_from_slice(&[
+        0x24, 0x19, 0xED, 0xFB, 0x0E, 0x0F, 0xE6, 0x4A, 0x87, 0xD3, 0x24, 0x6D, 0xCD, 0x41, 0xEE,
+        0xE1,
+    ]);
+
+    let parsed = parse_shell_tray_data(&packet).expect("valid 64-bit packet");
+    assert_eq!(parsed.hwnd, 0x1234_5678);
+    assert_eq!(parsed.uid, 7);
+    assert_eq!(parsed.callback_message, Some(0x8001));
+    assert_eq!(parsed.tooltip.as_deref(), Some("TS"));
+    assert_eq!(parsed.hidden, Some(true));
+    assert_eq!(parsed.version, Some(4));
+    assert_eq!(
+        parsed.guid.as_deref(),
+        Some("fbed1924-0f0e-4ae6-87d3-246dcd41eee1")
+    );
+
+    packet[4..8].copy_from_slice(&NIM_ADD.to_le_bytes());
+    assert_eq!(
+        parse_shell_tray_data(&packet).and_then(|event| event.icon_handle),
+        Some(0x8765_4321)
+    );
+    assert!(parse_shell_tray_data(&packet[..983]).is_none());
+}
+
+#[test]
+fn overlapping_legacy_sizes_resolve_the_handle_alignment() {
+    let mut narrow = build_shell_tray_packet(PacketSpec {
+        message: NIM_ADD,
+        hwnd: 0x1234,
+        uid: 7,
+        flags: NIF_MESSAGE,
+        callback_message: 0x8001,
+        ..Default::default()
+    });
+    narrow[8..12].copy_from_slice(&952u32.to_le_bytes());
+    narrow.truncate(960);
+    let parsed = parse_shell_tray_data(&narrow).expect("valid 32-bit V3 packet");
+    assert_eq!(
+        (parsed.hwnd, parsed.uid, parsed.callback_message),
+        (0x1234, 7, Some(0x8001))
+    );
+
+    let mut wide = vec![0u8; 960];
+    wide[0..4].copy_from_slice(&SHELL_TRAY_SIGNATURE.to_le_bytes());
+    wide[8..12].copy_from_slice(&952u32.to_le_bytes());
+    wide[16..24].copy_from_slice(&0x1234u64.to_le_bytes());
+    wide[24..28].copy_from_slice(&7u32.to_le_bytes());
+    wide[28..32].copy_from_slice(&NIF_MESSAGE.to_le_bytes());
+    wide[32..36].copy_from_slice(&0x8001u32.to_le_bytes());
+    let parsed = parse_shell_tray_data(&wide).expect("valid 64-bit V2 packet");
+    assert_eq!(
+        (parsed.hwnd, parsed.uid, parsed.callback_message),
+        (0x1234, 7, Some(0x8001))
+    );
+    assert_eq!(parsed.guid, None);
+}
+
+#[test]
 fn parse_shell_tray_data_extracts_guid_tooltip_state_and_version() {
     let guid_bytes = [
         0x24, 0x19, 0xED, 0xFB, 0x0E, 0x0F, 0xE6, 0x4A, 0x87, 0xD3, 0x24, 0x6D, 0xCD, 0x41, 0xEE,
@@ -190,6 +296,48 @@ fn store_updates_tooltip_in_place_without_duplicating_and_keeps_distinct_uids() 
 }
 
 #[test]
+fn store_cap_refuses_new_visible_icons_but_evicts_hidden_orphans() {
+    let mut store = LiveTrayStore::default();
+    let add = |uid: u32| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_ADD,
+            hwnd: 0x2000,
+            uid,
+            flags: NIF_MESSAGE | NIF_TIP,
+            callback_message: 0x8001,
+            tooltip: Some("app"),
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    for uid in 1..=MAX_LIVE_TRAY_ICONS as u32 {
+        store.apply(add(uid), 100, r"C:\Apps\app.exe".into());
+    }
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+
+    // At the cap with nothing hidden, a new registration is refused instead
+    // of evicting a live visible icon.
+    store.apply(add(999), 100, r"C:\Apps\app.exe".into());
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+    assert!(store.visible_icons().iter().all(|icon| icon.uid != 999));
+
+    // Hiding one icon makes it the eviction victim for the next new icon.
+    let hide = parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+        message: NIM_MODIFY,
+        hwnd: 0x2000,
+        uid: 1,
+        flags: NIF_STATE,
+        state: Some((NIS_HIDDEN, NIS_HIDDEN)),
+        ..Default::default()
+    }))
+    .unwrap();
+    store.apply(hide, 100, r"C:\Apps\app.exe".into());
+    store.apply(add(999), 100, r"C:\Apps\app.exe".into());
+    assert_eq!(store.visible_icons().len(), MAX_LIVE_TRAY_ICONS);
+    assert!(store.visible_icons().iter().any(|icon| icon.uid == 999));
+}
+
+#[test]
 fn registration_version_is_preserved_on_modify_and_reset_on_add() {
     let mut store = LiveTrayStore::default();
     let apply = |store: &mut LiveTrayStore, message, version| {
@@ -267,6 +415,34 @@ fn context_menu_messages_follow_legacy_and_v4_protocols() {
             (expected_wp, pack_v4_lparam(WM_CONTEXTMENU, 42)),
         ]
     );
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
+fn desktop_swipes_preserve_the_query_and_both_command_directions() {
+    use spy::{DesktopGesture, desktop_gesture};
+
+    assert_eq!(desktop_gesture(0x5C6, 0, 0), Some(DesktopGesture::Query));
+    // Down shows the desktop, up restores the same set of windows.
+    assert_eq!(desktop_gesture(0x579, 3, 0), Some(DesktopGesture::Post(3)));
+    assert_eq!(desktop_gesture(0x579, 2, 0), Some(DesktopGesture::Post(2)));
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
+fn desktop_swipes_reject_unrelated_messages_and_unknown_payloads() {
+    for (msg, wparam, lparam) in [
+        (0x5C6, 1, 0),
+        (0x5C6, 0, 1),
+        (0x579, 1, 0),
+        (0x579, 4, 0),
+        (0x579, 3, -1),
+        (0x579, 0x10002, 0),
+        (0x578, 3, 0),
+        (0x5C7, 0, 0),
+    ] {
+        assert_eq!(spy::desktop_gesture(msg, wparam, lparam), None);
+    }
 }
 
 #[cfg(not(feature = "store"))]
@@ -386,6 +562,22 @@ fn spy_needs_raise_only_when_another_tray_window_is_on_top() {
 
 #[cfg(not(feature = "store"))]
 #[test]
+fn observer_checks_slow_down_and_stop_after_startup() {
+    use std::time::Duration;
+    for (ms, interval) in [
+        (0, Some(500)),
+        (29_999, Some(500)),
+        (30_000, Some(2_000)),
+        (119_999, Some(2_000)),
+        (120_000, None),
+        (3_600_000, None),
+    ] {
+        assert_eq!(spy::startup_interval(Duration::from_millis(ms)), interval);
+    }
+}
+
+#[cfg(not(feature = "store"))]
+#[test]
 fn reassert_budget_caps_a_burst_and_recovers_after_the_window() {
     use std::time::{Duration, Instant};
 
@@ -445,4 +637,201 @@ fn artwork_is_replaced_including_transparent_frames_and_preserved_on_tooltip_cha
     );
     store.clear();
     assert!(store.observed_pin_keys().is_empty());
+}
+
+#[test]
+fn validation_probes_run_without_the_store_lock_and_prune_dead_icons() {
+    use std::cell::Cell;
+    use std::sync::Mutex;
+
+    let mut store = LiveTrayStore::default();
+    store.apply(
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message: NIM_ADD,
+            hwnd: 0x1000,
+            uid: 7,
+            flags: NIF_MESSAGE,
+            callback_message: 0x8001,
+            ..Default::default()
+        }))
+        .unwrap(),
+        1234,
+        r"C:\Apps\Tray.exe".into(),
+    );
+    let store = Mutex::new(store);
+
+    let probed = Cell::new(0);
+    let icons = validated_visible_icons(&store, |candidate| {
+        probed.set(probed.get() + 1);
+        assert!(
+            store.try_lock().is_ok(),
+            "liveness probes must run without the store lock"
+        );
+        assert_eq!(candidate.hwnd, 0x1000);
+        false
+    });
+    assert_eq!(probed.get(), 1);
+    assert_eq!(icons, [] as [LiveTrayIcon; 0]);
+    let remaining = store.lock().unwrap().visible_icons();
+    assert_eq!(remaining, [] as [LiveTrayIcon; 0]);
+}
+
+#[test]
+fn a_registration_replaced_after_the_check_survives_pruning() {
+    let mut store = LiveTrayStore::default();
+    let packet = |hwnd| {
+        build_shell_tray_packet(PacketSpec {
+            message: NIM_ADD,
+            hwnd,
+            uid: 7,
+            flags: NIF_MESSAGE,
+            callback_message: 0x8001,
+            ..Default::default()
+        })
+    };
+    store.apply(
+        parse_shell_tray_data(&packet(0x1000)).unwrap(),
+        1234,
+        r"C:\Apps\Tray.exe".into(),
+    );
+    let candidates = store.validation_candidates();
+    // The HWND is recycled and re-registered by another process before the
+    // earlier check's result is applied.
+    store.apply(
+        parse_shell_tray_data(&packet(0x1000)).unwrap(),
+        5678,
+        r"C:\Apps\New.exe".into(),
+    );
+    store.prune_failed(&candidates);
+    let icons = store.visible_icons();
+    assert_eq!(icons.len(), 1);
+    assert_eq!(icons[0].pid, 5678);
+}
+
+#[test]
+#[cfg(not(feature = "store"))]
+fn failed_update_posts_prune_only_the_attempted_subscription() {
+    // hwnd 1 failed with its current message, hwnd 2 failed but was
+    // re-subscribed with a newer message while the post was in flight, hwnd 3
+    // delivered, and hwnd 4 was never registered.
+    let mut targets = std::collections::HashMap::from([(1usize, 10u32), (2, 20), (3, 30)]);
+    spy::retain_delivered(&mut targets, &[(1, 10), (2, 21), (4, 40)]);
+    assert_eq!(targets, std::collections::HashMap::from([(2, 20), (3, 30)]));
+}
+
+#[test]
+fn a_reused_hicon_can_publish_different_pixels() {
+    let mut store = LiveTrayStore::default();
+    let packet = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = packet(NIM_ADD);
+    add.image = Some(image(12));
+    store.apply(add, 1234, String::new());
+    let mut modify = packet(NIM_MODIFY);
+    assert_eq!(modify.icon_handle, Some(42));
+    modify.image = Some(image(34));
+    store.apply(modify, 1234, String::new());
+    assert_eq!(store.visible_icons()[0].image, Some(image(34)));
+}
+
+#[test]
+fn startup_wait_ends_on_readiness_budget_or_stop() {
+    use std::time::Duration;
+
+    // Keep waiting while the shell is still initializing.
+    assert!(spy::startup_should_wait(Duration::ZERO, false, false));
+    // Stop as soon as the taskbar content exists.
+    assert!(!spy::startup_should_wait(Duration::ZERO, true, false));
+    // A dock stop must abort the wait immediately.
+    assert!(!spy::startup_should_wait(Duration::ZERO, false, true));
+    // The budget is bounded and fail-open at the deadline.
+    assert!(spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX
+            .checked_sub(Duration::from_millis(1))
+            .expect("the startup wait budget is non-zero"),
+        false,
+        false
+    ));
+    assert!(!spy::startup_should_wait(
+        spy::STARTUP_SHELL_WAIT_MAX,
+        false,
+        false
+    ));
+}
+
+#[test]
+fn updates_report_only_changed_registration_fields_and_pixels() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            flags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_STATE,
+            hwnd: 0x1000,
+            uid: 7,
+            icon_handle: 42,
+            callback_message: 0x8001,
+            tooltip: Some("status"),
+            state: Some((0, NIS_HIDDEN)),
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    let image = |pixel| crate::icon_cache::RawIcon {
+        width: 1,
+        height: 1,
+        pixels: std::sync::Arc::from([pixel, 0, 0, 255]),
+    };
+    let mut add = event(NIM_ADD);
+    add.image = Some(image(12));
+    assert!(store.apply(add, 1234, String::new()));
+
+    let mut same = event(NIM_MODIFY);
+    same.image = Some(image(12));
+    assert!(!store.apply(same, 1234, String::new()));
+
+    let mut different = event(NIM_MODIFY);
+    different.image = Some(image(34));
+    assert!(store.apply(different, 1234, String::new()));
+    let mut tooltip = event(NIM_MODIFY);
+    tooltip.tooltip = Some("new status".into());
+    assert!(store.apply(tooltip, 1234, String::new()));
+    let mut hidden = event(NIM_MODIFY);
+    hidden.hidden = Some(true);
+    assert!(store.apply(hidden, 1234, String::new()));
+    assert!(store.apply(event(NIM_DELETE), 1234, String::new()));
+    assert!(!store.apply(event(NIM_DELETE), 1234, String::new()));
+}
+
+#[test]
+fn changing_a_sender_path_records_the_new_pin_keys() {
+    let mut store = LiveTrayStore::default();
+    let event = |message| {
+        parse_shell_tray_data(&build_shell_tray_packet(PacketSpec {
+            message,
+            hwnd: 0x1000,
+            uid: 7,
+            ..Default::default()
+        }))
+        .unwrap()
+    };
+    assert!(store.apply(event(NIM_ADD), 1234, r"C:\Apps\First.exe".into()));
+    assert!(!store.apply(event(NIM_MODIFY), 1234, r"C:\Apps\First.exe".into()));
+    assert!(store.apply(event(NIM_MODIFY), 5678, r"C:\Apps\Second.exe".into()));
+    let keys = store.observed_pin_keys();
+    assert!(keys.contains(r"path:c:\apps\first.exe|7"));
+    assert!(keys.contains(r"path:c:\apps\second.exe|7"));
 }

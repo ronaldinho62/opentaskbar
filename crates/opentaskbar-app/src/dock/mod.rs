@@ -5,9 +5,9 @@
 //! - Auto-Hide (`Always` & `Smart` overlap detection) with smooth VSync slide-in/out
 //! - Native live DWM window thumbnail previews (`DwmRegisterThumbnail`)
 //! - Per-app / Task View / Dock context menus, Shift+Click / Ctrl+Shift+Click / Middle-click / Wheel
-//! - File drag-and-drop (OLE `IDropTarget` with `WM_DROPFILES` fallback), Dark/Light/System theme, Clock & CPU/RAM widgets, Show Desktop
+//! - File drag-and-drop (`WM_DROPFILES`), Dark/Light/System theme, Clock & CPU/RAM widgets, Show Desktop
 //!
-//! Edge parity (WS-D): `layout::window_rect_for_edge` places Left/Right docks along the
+//! Edge parity: `layout::window_rect_for_edge` places Left/Right docks along the
 //! monitor's Y axis, and scroll, magnification, auto-hide, resize, show-desktop strip and
 //! edge trigger all follow `DockEdge`. The DirectComposition visual tree is still laid out
 //! along X, so a full 90-degree visual rotation of the pill contents remains a follow-up.
@@ -28,26 +28,32 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opentaskbar_core::i18n as loc;
 use opentaskbar_core::settings::{
     self, AppTheme, AutoHideMode, DockContentAlignment, DockEdge, DockHeightMode, DockSettings,
-    DockWidthMode, IconAnimationSettings, IconEffect, MiddleClickAction, StartButtonAction,
-    StartButtonPlacement, SurfaceBackground,
+    DockWidthMode, IconAnimationSettings, IconEffect, MiddleClickAction, ShowDesktopMode,
+    StartButtonAction, StartButtonPlacement, SurfaceBackground,
 };
 use opentaskbar_shell::flyout_reposition::FlyoutKind;
-use opentaskbar_shell::tracker::{self, RunningWindow};
+use opentaskbar_shell::tracker::{self, RunningWindow, WindowSnapshot};
+// Tray-owner message ids/classifiers live with the flyout host in
+// `opentaskbar-ui`; re-exported so dock-internal `super::` paths keep working.
+pub(crate) use opentaskbar_ui::host::{
+    HSHELL_RUDEAPPACTIVATED_CODE, HSHELL_WINDOWACTIVATED_CODE, SHELLHOOK_MSG, TIMER_SCHEDULER,
+    TIMER_WINDOW_CREATION, WM_APP_ICONS, WM_APP_VSYNC, WM_APP_WINDOW_SNAPSHOT,
+};
 use windows::Win32::Graphics::DirectComposition::{
     IDCompositionRectangleClip, IDCompositionSurface,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmFlush, DwmGetWindowAttribute,
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow, ScreenToClient,
@@ -58,18 +64,19 @@ use windows_sys::Win32::System::Power::{
     UnregisterPowerSettingNotification,
 };
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
-    TrackMouseEvent, UnregisterHotKey, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LEFT,
-    VK_LWIN, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    TrackMouseEvent, UnregisterHotKey, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LBUTTON,
+    VK_LEFT, VK_LWIN, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::Shell::DragAcceptFiles;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, CREATESTRUCTW, CS_DBLCLKS, CallNextHookEx,
-    ChangeWindowMessageFilterEx, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
-    DeregisterShellHookWindow, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
+    CREATESTRUCTW, CS_DBLCLKS, CallNextHookEx, ChangeWindowMessageFilterEx, CreateWindowExW,
+    DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetClassNameW, GetCursorPos, GetDesktopWindow,
     GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, HHOOK, HTCLIENT, HTTRANSPARENT, HWND_BROADCAST, IDC_ARROW, IDC_HAND,
     IDC_SIZEWE, IsIconic, IsWindow, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MSG,
@@ -83,30 +90,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 
+mod alt_tab_3d;
+#[cfg(test)]
+mod atmosphere_motif_test;
 pub mod dcomp;
 pub mod dynamic_island;
 pub mod layout;
 pub mod preview;
 pub mod show_desktop;
 pub mod tray;
-pub mod window_picker;
 
-use self::dcomp::{DcompEngine, PillNodes, ShellGlyph, VisualNode, WidgetInteraction};
+use self::dcomp::{
+    AttachedChildren, DcompEngine, OwnedSurface, PillNodes, ShellGlyph, VisualNode,
+    WidgetInteraction,
+};
 use self::dynamic_island::{InputDisposition, IslandInput, IslandState};
 use self::layout::{
     BufferedWinKey, CONTENT_EDGE_PAD_DIPS, MAX_FISHEYE_SCALE, SPRING_HIDE_REVEAL, SPRING_HIDE_TUCK,
     SPRING_INDICATOR_ACTIVE, SPRING_INDICATOR_PRESENCE, SPRING_PRESS_DOWN, SPRING_PRESS_RELEASE,
     SPRING_SLIDE, SPRING_TRAILING_HOVER, WinTapAction, WinTapContext, WinTapEvent,
-    anchor_from_window_rect, bounce_direction, capture_expansion_budget, centered_shell_rect,
-    compute_preview_clearance, compute_safe_lift, compute_slot_extras, content_alignment_offset,
-    content_strip_width, cubic_ease_out, drop_targets_recycle_bin, effective_animations_enabled,
-    effective_edge, escape_cancels_drag, escape_closes_transient, first_escape_keydown,
-    fisheye_enabled, fisheye_target_scale, group_reorder, has_scroll_overflow, hide_offset,
-    is_full_screen_on_monitor, is_injected_key_event, keyboard_escape_owns_foreground,
-    keyboard_escape_should_route, keyboard_next_index, launch_bounce_dips,
-    magnification_expands_dock, restore_hop_dips, revealed_guard_should_hide, section_width,
-    shell_gap, show_search_button, show_task_view_button, slot_gap, start_menu_hide_fallback,
-    step_scalar_spring, step_shell_spring, use_hover_icon, vsync_tick_allowed, wheel_scroll_step,
+    anchor_from_window_rect, bounce_direction, capture_expansion_budget, compute_preview_clearance,
+    content_alignment_offset, cubic_ease_out, drop_targets_recycle_bin,
+    effective_animations_enabled, effective_edge, escape_cancels_drag, escape_closes_transient,
+    fisheye_enabled, group_reorder, has_scroll_overflow, hide_offset, is_full_screen_on_monitor,
+    is_injected_key_event, keyboard_escape_owns_foreground, keyboard_escape_should_route,
+    keyboard_next_index, launch_bounce_dips, magnification_expands_dock, restore_hop_dips,
+    revealed_guard_should_hide, section_width, shell_gap, show_search_button,
+    show_task_view_button, slot_gap, start_menu_hide_fallback, step_scalar_spring,
+    step_shell_spring, theme_frame_wanted, vsync_tick_allowed, wheel_scroll_step,
     wheel_to_axis_delta, widget_gap, win_key_modifier_pressed, win_key_reveal_allowed,
     win_key_reveal_enabled, win_tap_decide,
 };
@@ -125,7 +136,7 @@ use crate::ui::flyout::{
     FlyoutBlock, FlyoutEdge, FlyoutIcon, FlyoutOptions, FlyoutSpec, LiveEvent, LiveOutcome,
     LiveUpdateHandle,
 };
-use crate::ui::menu::{self, BorderStyle, MenuEntry};
+use crate::ui::menu::{self, BorderStyle};
 use crate::ui::settings as settings_ui;
 use crate::widgets::{self, HOVER_INTENT_MS, HoverChange, HoverPhase, WidgetRuntime, registry};
 
@@ -135,25 +146,52 @@ use opentaskbar_core::wide;
 
 mod autohide;
 pub(crate) mod clipboard_history;
+mod drag_hover;
+pub(crate) mod drag_input;
+mod drag_physics;
+mod edit_mode;
 mod effects;
-mod file_drop_target;
+mod external_drop;
 mod flyouts;
 mod genie;
+mod input_trace;
+mod lifecycle;
 mod messages;
 mod metrics;
 mod monitors;
+mod personalize;
+mod reflow;
 mod run;
+mod screen_time;
 mod shell_buttons;
 mod slots;
 mod stacks;
 mod state;
 mod sync;
+mod vsync;
+mod wake_scheduler;
+pub(crate) mod widget_drag_ghost;
+mod widget_overflow;
+pub(crate) mod widget_transfer;
+pub(crate) use self::sync::slot_identity_changed;
 mod visual;
+mod window_move;
+mod worker_queue;
 
+/// Restores only Show Desktop windows still owned by a live or unwinding dock.
+pub(crate) fn restore_show_desktop_on_exit() {
+    genie::restore_show_desktop_on_exit();
+}
+
+use self::drag_physics::{DragPhysics, DragPose, Landing, REORDER_HYSTERESIS_RATIO};
 pub use self::effects::*;
 pub use self::messages::*;
 pub use self::metrics::*;
 pub use self::monitors::*;
+use self::reflow::{
+    IndicatorSlide, PillReflow, ReflowSnapshot, axis_scale, close_reflow_progress,
+    close_shrink_progress, press_squish,
+};
 pub use self::run::*;
 pub use self::shell_buttons::*;
 pub use self::slots::*;
@@ -165,36 +203,40 @@ const VERTICAL_EDGE_GAP: f32 = 5.0;
 const TOOLTIP_HEADROOM: f32 = 36.0;
 const MAG_HEADROOM: f32 = 26.0;
 // The magnification peak is read from `settings.fisheye_intensity.peak()`;
-// WS-D's expansion budget trims it to the free pill space at runtime.
+// The expansion budget trims it to the free pill space at runtime.
 /// Stock new-icon and closing-icon lengths. The live values come from
 /// `DockSettings::icon_animations` and ride on each slot.
 #[cfg(test)]
 const CLOSE_DURATION: Duration = Duration::from_millis(240);
 const DRAG_THRESHOLD_PX: f32 = 6.0;
 const DRAG_MERGE_HOLD_MS: u32 = 220;
-const MERGE_TARGET_SCALE: f32 = 1.16;
+const MERGE_TARGET_SCALE: f32 = 1.22;
 /// Sentinel badge count rendered as a compact unread red dot (e.g. `• Discord`, `● Slack`).
 const UNREAD_DOT_BADGE: u32 = u32::MAX;
 /// Max inactive folder snapshots retained alongside active stack pins.
 const FOLDER_SNAPSHOT_RECENT_CAP: usize = 8;
 
-const TIMER_POLL: usize = 1;
 const TIMER_PREVIEW_SHOW: usize = 2;
 const TIMER_PREVIEW_HIDE: usize = 3;
 const TIMER_WIDGETS: usize = 4;
 const TIMER_PREVIEW_WATCH: usize = 5;
-const TIMER_WINDOW_CLOSE: usize = 6;
+const TASKBAR_START_RETRY_ATTEMPTS: u8 = 10;
 /// Fast close-watcher cadence while a close animation or recent window transition is active.
 const WINDOW_CLOSE_FAST_MS: u32 = 50;
-/// Steady-state fallback close-watcher cadence (4 Hz); `HSHELL_WINDOWDESTROYED` handles instant closes.
-const WINDOW_CLOSE_IDLE_MS: u32 = 250;
-/// Hold `TIMER_WINDOW_CLOSE` at `WINDOW_CLOSE_FAST_MS` briefly after a window transition settles.
+/// Steady-state fallback close-watcher cadence (1 Hz); `HSHELL_WINDOWDESTROYED`
+/// handles instant closes and transitions use the fast cadence.
+const WINDOW_CLOSE_IDLE_MS: u32 = 1000;
+/// Hold the close watcher at `WINDOW_CLOSE_FAST_MS` briefly after a window transition settles.
 const WINDOW_CLOSE_FAST_HOLD: Duration = Duration::from_millis(600);
+/// How long a living but hidden window keeps its slot: one periodic
+/// reconciliation gap, so a flicker between two snapshots never reaches the
+/// dock.
+const WINDOW_HIDDEN_GRACE: Duration = layout::PERIODIC_WINDOW_SNAPSHOT_RECONCILE;
+/// How long a pruned group may return without replaying the launch motion.
+const RECENTLY_CLOSED_TTL: Duration = Duration::from_secs(2);
+const RECENTLY_CLOSED_CAPACITY: usize = 32;
 const TIMER_WIDGET_ANIM: usize = 7;
 const TIMER_REVEALED_GUARD: usize = 8;
-/// A shell drag resting on a running app brings its window forward, as on the taskbar.
-const TIMER_DRAG_HOVER: usize = 9;
-const DRAG_HOVER_MS: u32 = 500;
 const TIMER_HOVER_INTENT: usize = 10;
 /// `DockMetrics.AutoHideDelayMs`: delayed hide after the pointer leaves.
 const TIMER_HIDE_DELAY: usize = 11;
@@ -205,28 +247,44 @@ const TIMER_DRAG_MERGE: usize = 13;
 /// Runs the slow shell work once a live resize has stopped changing the size.
 const TIMER_SIZE_SETTLE: usize = 14;
 const SIZE_SETTLE_MS: u32 = 250;
-/// One-shot follow-up scan after `HSHELL_WINDOWCREATED`: creation arrives
-/// before the new window is visible/titled, so the immediate snapshot misses it.
-const TIMER_WINDOW_CREATION: usize = 15;
-/// One-shot repaint of a seconds clock at the next wall-clock second; the
-/// general `TIMER_WIDGETS` refresh is too coarse (2 s) for a seconds display.
-const TIMER_CLOCK_SECOND: usize = 16;
 /// One-shot fullscreen recheck shortly after a fullscreen change notice: an exclusive
 /// fullscreen app finishes its display mode switch after it is activated.
 const TIMER_FULLSCREEN_RECHECK: usize = 17;
+const TIMER_EDIT_HOLD: usize = 18;
 const FULLSCREEN_RECHECK_MS: u32 = 300;
+/// One-shot settle of a native auto-hide flight: finalizes the slide at its
+/// target, re-applies the native HWND state and leaves 0 timers behind.
+const TIMER_MOTION_SETTLE: usize = 19;
+/// One-shot retry after the graphics recovery backoff.
+const TIMER_GRAPHICS_RECOVERY: usize = 20;
+const TIMER_DRAG_HOVER: usize = 22;
 /// One-shot re-check of a preview swap deferred while the pointer was heading
 /// for the open preview popup across other running icons.
-const TIMER_PREVIEW_AIM: usize = 18;
+const TIMER_PREVIEW_AIM: usize = 23;
 const PREVIEW_AIM_MS: u32 = 250;
+/// Cadence of the dock poll (shell state, slots, tray) driven by the coalesced
+/// scheduler.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(800);
+/// Poll cadence while the dock is fully hidden. Nothing on the dock is on
+/// screen, and shell changes arrive as events, so the periodic poll may lag;
+/// revealing reschedules an immediate poll (`set_target_hidden`). Kept short
+/// enough that the watchdog heartbeat gap stays well under its 4 s timeout.
+pub(crate) const POLL_INTERVAL_HIDDEN: Duration = Duration::from_secs(2);
+
+/// Poll cadence for the given visibility.
+pub(crate) fn poll_interval(hidden: bool) -> Duration {
+    if hidden {
+        POLL_INTERVAL_HIDDEN
+    } else {
+        POLL_INTERVAL
+    }
+}
 
 /// `GUID_SESSION_DISPLAY_STATUS` (`{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}`).
 const GUID_SESSION_DISPLAY_STATUS: windows_sys::core::GUID =
     windows_sys::core::GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
 const HSHELL_WINDOWCREATED_CODE: usize = 0x0001;
 const HSHELL_WINDOWDESTROYED_CODE: usize = 0x0002;
-const HSHELL_WINDOWACTIVATED_CODE: usize = 0x0004;
-const HSHELL_RUDEAPPACTIVATED_CODE: usize = 0x8004;
 const HSHELL_REDRAW_CODE: usize = 0x0006;
 /// Amber of the attention cue, after Windows' flashing taskbar button.
 const ATTENTION_AMBER: design::Rgb = (0xff, 0x9f, 0x0a);
@@ -238,9 +296,10 @@ const SCROLL_EDGE_W_DIPS: f32 = 28.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_MBUTTONDOWN: u32 = 0x0207;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
-const WM_APP_VSYNC: u32 = WM_APP + 1;
-const WM_APP_ICONS: u32 = WM_APP + 2;
 const WM_APP_PREVIEW_LEAVE: u32 = WM_APP + 3;
+/// Posted once after the dock's first frame so optional startup windows
+/// (Dynamic Island, hidden preview popup) are built off the first-frame path.
+const WM_APP_STARTUP_DEFERRED: u32 = WM_APP + 0x3C;
 const WM_APP_WINKEY_REVEAL: u32 = WM_APP + 4;
 /// Idle-side settings reload: keeps disk I/O and the full DComp rebuild out of
 /// the hover/mouse/timer hot path.
@@ -254,28 +313,7 @@ const WM_APP_NOTIFICATION_BADGE: u32 = WM_APP + 7;
 /// per-monitor anchor and schedules the reposition worker; the open path only
 /// posts, so it never blocks on settings I/O or shell animation frames.
 const WM_APP_SHELL_FLYOUT: u32 = WM_APP + 8;
-/// Window enumeration reply ready; drain it without waiting for TIMER_POLL.
-const WM_APP_WINDOW_SNAPSHOT: u32 = WM_APP + 9;
-
-/// Owner messages that must continue to run while the tray flyout holds
-/// the dock's mutable state in its nested message loop.
-pub(crate) fn tray_flyout_owner_message(message: u32, wparam: usize) -> bool {
-    matches!(
-        message,
-        WM_APP_WINDOW_SNAPSHOT | WM_APP_ICONS | WM_APP_VSYNC
-    ) || (message == WM_TIMER && matches!(wparam, TIMER_POLL | TIMER_WINDOW_CREATION))
-        || (message != 0 && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-pub(crate) fn tray_flyout_owner_activation_message(message: u32, wparam: usize) -> bool {
-    message != 0
-        && message == SHELLHOOK_MSG.load(std::sync::atomic::Ordering::Relaxed)
-        && matches!(
-            wparam,
-            HSHELL_WINDOWACTIVATED_CODE | HSHELL_RUDEAPPACTIVATED_CODE
-        )
-}
-/// Start-menu state change posted from the WinEvent hook (WS-D): wakes hidden
+/// Start-menu state change posted from the WinEvent hook: wakes hidden
 /// docks instantly on Start open/close and re-asserts the topmost Z-order.
 const WM_APP_START_MENU_STATE: u32 = WM_APP + 10;
 const WM_HOTKEY: u32 = 0x0312;
@@ -300,24 +338,25 @@ const WM_APP_DOCK_ESCAPE: u32 = WM_APP + 0x26;
 /// snapshotted at keydown): the dock on that monitor toggles Start through
 /// the button path, so keyboard opens never take Explorer's centering path.
 const WM_APP_WINKEY_START_TOGGLE: u32 = WM_APP + 0x30;
-/// An OLE drag moved over the dock (`file_drop_target`); the pointer is read on arrival.
-const WM_APP_FILE_DRAG_OVER: u32 = WM_APP + 0x31;
-/// An OLE drag left the dock or ended without files.
-const WM_APP_FILE_DRAG_LEAVE: u32 = WM_APP + 0x32;
-/// An OLE drop is parked in `file_drop_target::take_pending_drop`.
-const WM_APP_FILE_DROP: u32 = WM_APP + 0x33;
+/// GPU fault reported by a failed graphics call: the dock classifies it and
+/// either rebuilds, backs off or shuts down safely.
+const WM_APP_GRAPHICS_FAULT: u32 = WM_APP + 0x3D;
 const WM_APP_TRAY_ACTIVATE: u32 = WM_APP + 0x2E;
 /// Rebuild theme-dependent surfaces outside the synchronous Windows broadcast.
 const WM_APP_SYSTEM_THEME_CHANGED: u32 = WM_APP + 0x2F;
+/// Dismiss any active flyout or context menu (e.g. when 3D Alt+Tab opens).
+const WM_APP_DISMISS_POPUPS: u32 = WM_APP + 0x34;
 /// Folder snapshot cache TTL for stack hover tooltips and instant stack flyout opens.
 const FOLDER_SNAPSHOT_TTL: Duration = Duration::from_secs(15);
 /// Maximum retries after an initial icon extraction miss (`1.5s -> 5s -> 15s -> 45s`).
 const ICON_RETRY_MAX_ATTEMPTS: u8 = 4;
 const ICON_RETRY_BACKOFF_MS: [u64; 4] = [1_500, 5_000, 15_000, 45_000];
-/// Integration menu ids live above every dock/app menu id so a native command
-/// can never be mistaken for a dock context action.
-const NATIVE_APP_MENU_ID_BASE: u32 = 7000;
+/// An icon that still has nothing to show after its retries is asked for at this pace:
+/// a drive or share may come up long after sign-in, without a lock or sleep in between.
+const ICON_BLANK_RETRY_INTERVAL: Duration = Duration::from_mins(10);
 const GROUP_FLYOUT_ROW_ID_BASE: u32 = 100;
+const GROUP_FLYOUT_EDIT_ACTION_ID: u32 = 99;
+const GROUP_FLYOUT_TITLE_ID: u32 = 98;
 /// Folder-stack flyout: footer "Open in File Explorer" button and item rows.
 const STACK_FLYOUT_OPEN_FOLDER_ID: u32 = 1;
 const STACK_FLYOUT_ROW_ID_BASE: u32 = 100;
@@ -332,13 +371,9 @@ const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 /// caches their answers so a 1000 Hz mouse stream never re-reads disk.
 /// Registered `WM_APP_SETTINGS_RELOAD` value, shared by every dock window.
 static RELOAD_MSG: AtomicU32 = AtomicU32::new(0);
+static UPDATE_SHUTDOWN_MSG: AtomicU32 = AtomicU32::new(0);
 /// Registered `OpenTaskBarHotkeyCapture` broadcast message (Settings hotkey recorder).
 static HOTKEY_CAPTURE_MSG: AtomicU32 = AtomicU32::new(0);
-/// Registered Win32 `"SHELLHOOK"` message for `HSHELL_FLASH` / `HSHELL_WINDOWACTIVATED`.
-static SHELLHOOK_MSG: AtomicU32 = AtomicU32::new(0);
-/// Set when monitor topology settings or native display/DPI notifications require
-/// `dock::run()` to recreate dock windows without restarting.
-static REBUILD_DOCKS: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// HWND currently owning the global hotkeys (only the primary dock registers).
     static HOTKEY_OWNER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -347,9 +382,6 @@ thread_local! {
 }
 thread_local! {
     static WIN_KEY_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Active `WH_KEYBOARD_LL` hook handle on the dock UI thread (null when Win-key reveal is off).
-    pub(super) static KEYBOARD_HOOK: std::cell::Cell<HHOOK> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
 
     /// Physical left button must still be down when an Escape cancels a drag;
     /// the flag then survives until that release is answered and swallowed.
@@ -371,28 +403,41 @@ thread_local! {
     static VSYNC_REPOST_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VSYNC_DROPPED_HWNDS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    /// Active dock window handles on this UI thread for `WH_MOUSE_LL` wheel routing.
-    static DOCK_HWNDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Dynamic Island windows that also receive the hook's wheel route. Kept apart
-    /// from `DOCK_HWNDS` so islands never get the dock's private `WM_APP` messages.
-    static ISLAND_WHEEL_HWNDS: std::cell::RefCell<Vec<usize>> =
+    /// Records dock windows that received `WM_APP_GENIE_WINDOW_ACTION` while a
+    /// modal flyout or context menu held `DockWndProcGuard`, so the outermost
+    /// guard re-posts the action once the modal loop unwinds.
+    static GENIE_ACTION_DROPPED_HWNDS: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Active dock window handles on this UI thread.
+    static DOCK_HWNDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+
+/// Dynamic Island windows that also receive the dedicated mouse-hook thread's
+/// wheel route. Kept apart from `ACTIVE_DOCK_HWNDS` so islands never get the
+/// dock's private `WM_APP` messages.
+pub(super) static ACTIVE_ISLAND_WHEEL_HWNDS: std::sync::Mutex<Vec<usize>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Registers a Dynamic Island window (created on this dock UI thread) for
 /// `WH_MOUSE_LL` wheel routing, so wheel input reaches the `WS_EX_NOACTIVATE`
 /// island even when Windows "scroll inactive windows" is off.
 pub(super) fn register_island_wheel_hwnd(hwnd: usize) {
-    ISLAND_WHEEL_HWNDS.with(|list| {
-        let mut list = list.borrow_mut();
-        if hwnd != 0 && !list.contains(&hwnd) {
-            list.push(hwnd);
-        }
-    });
+    if hwnd == 0 {
+        return;
+    }
+    let mut list = ACTIVE_ISLAND_WHEEL_HWNDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !list.contains(&hwnd) {
+        list.push(hwnd);
+    }
 }
 
 pub(super) fn unregister_island_wheel_hwnd(hwnd: usize) {
-    ISLAND_WHEEL_HWNDS.with(|list| list.borrow_mut().retain(|&h| h != hwnd));
+    let mut list = ACTIVE_ISLAND_WHEEL_HWNDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    list.retain(|&h| h != hwnd);
 }
 
 const EVENT_SYSTEM_ALERT: u32 = 0x0010;
@@ -424,14 +469,16 @@ const WTS_SESSION_UNLOCK: u32 = 8;
 
 #[link(name = "wtsapi32")]
 unsafe extern "system" {
-    fn WTSRegisterSessionNotification(hWnd: HWND, dwFlags: u32) -> bool;
-    fn WTSUnRegisterSessionNotification(hWnd: HWND) -> bool;
+    fn WTSRegisterSessionNotification(hWnd: HWND, dwFlags: u32) -> i32;
+    fn WTSUnRegisterSessionNotification(hWnd: HWND) -> i32;
 }
 
-/// Chooses the `TIMER_WINDOW_CLOSE` cadence: off when suspended or no live windows,
-/// 50 ms during close/open transitions (and briefly afterwards), 250 ms in steady state.
+/// Chooses the close-watcher cadence: off when suspended or no live windows,
+/// 50 ms during close/open transitions (and briefly afterwards), 1 s in steady state.
+#[allow(clippy::fn_params_excessive_bools)] // independent facts about one dock
 pub(crate) fn desired_window_close_timer_ms(
     suspended: bool,
+    fully_hidden: bool,
     has_live_windows: bool,
     has_active_transition: bool,
     fast_until: Option<Instant>,
@@ -442,6 +489,9 @@ pub(crate) fn desired_window_close_timer_ms(
     }
     if has_active_transition || fast_until.is_some_and(|deadline| now < deadline) {
         Some(WINDOW_CLOSE_FAST_MS)
+    } else if fully_hidden {
+        // No close animation can be seen; the poll tick still prunes closed windows.
+        None
     } else {
         Some(WINDOW_CLOSE_IDLE_MS)
     }
@@ -465,8 +515,8 @@ pub(crate) fn working_set_trim_due(last: Option<Instant>, now: Instant) -> bool 
 #[cfg(test)]
 mod escape_policy_tests {
     use crate::dock::layout::{
-        cancel_state_after_drag, click_after_drag_cancel, escape_cancels_drag,
-        first_escape_keydown, keyboard_escape_owns_foreground, keyboard_escape_should_route,
+        click_after_drag_cancel, escape_cancels_drag, first_escape_keydown,
+        keyboard_escape_owns_foreground, keyboard_escape_should_route,
     };
 
     const VK_ESCAPE_CODE: u32 = 0x1B;
@@ -481,25 +531,6 @@ mod escape_policy_tests {
     fn click_suppression_latch_swallows_exactly_the_next_release() {
         assert!(!click_after_drag_cancel(true));
         assert!(click_after_drag_cancel(false));
-    }
-
-    #[test]
-    fn cancel_restores_the_pre_drag_order_without_committing_the_preview() {
-        let begin = vec![
-            "app:b".to_owned(),
-            "app:a".to_owned(),
-            "widget:Clock".to_owned(),
-        ];
-        assert_eq!(cancel_state_after_drag(&begin), begin);
-        // A preview-only order is never returned by the cancel helper.
-        assert_ne!(
-            cancel_state_after_drag(&begin),
-            vec![
-                "app:a".to_owned(),
-                "app:b".to_owned(),
-                "widget:Clock".to_owned()
-            ]
-        );
     }
 
     #[test]
@@ -585,17 +616,31 @@ mod escape_policy_tests {
 /// `reassert_taskbar_hidden_after_modal` (context-menu close) and the tail of
 /// `reload_settings_live` (rebuild settled).
 pub(crate) fn maybe_trim_working_set() {
-    // Hold the guard across the trim so concurrent dock UI threads cannot trim twice.
-    let mut last = LAST_WORKING_SET_TRIM
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = Instant::now();
-    if !working_set_trim_due(*last, now) {
-        return;
+    trim_working_set_throttled(
+        &LAST_WORKING_SET_TRIM,
+        Instant::now(),
+        win32::trim_working_set,
+    );
+}
+
+/// Stamps `last_trim` under its lock, then runs `trim` after unlocking. The
+/// interval, not the guard, prevents churn: a concurrent caller sees the stamp
+/// and coalesces, while the UI thread is never blocked behind another trim.
+fn trim_working_set_throttled(
+    last_trim: &Mutex<Option<Instant>>,
+    now: Instant,
+    trim: impl FnOnce(),
+) {
+    {
+        let mut last = last_trim
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !working_set_trim_due(*last, now) {
+            return;
+        }
+        *last = Some(now);
     }
-    *last = Some(now);
-    win32::trim_working_set();
-    drop(last);
+    trim();
 }
 
 /// `CF_HDROP` is placed on the clipboard by Explorer's OLE file drag. Used by
@@ -614,5 +659,7 @@ unsafe extern "system" {
     fn SHFileOperationW(op: *mut ShFileOpStructW) -> i32;
 }
 
+#[cfg(test)]
+mod native_bar_tests;
 #[cfg(test)]
 mod tests;

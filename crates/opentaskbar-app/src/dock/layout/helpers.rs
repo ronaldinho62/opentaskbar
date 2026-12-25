@@ -1,11 +1,10 @@
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::cast_lossless
 )]
 use crate::dock::layout::*;
 
-// ---- Dock message-loop hot-path policies (WS-2) --------------------------------
+// ---- Dock message-loop hot-path policies --------------------------------
 
 /// Minimum age of the last Smart-overlap scan. The 200 ms revealed-guard tick and
 /// mouse events may never shorten it, even when a real shell/foreground change
@@ -14,7 +13,7 @@ pub const OVERLAP_SCAN_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Repeating `ensure_animation()` calls inside one VSync frame are dropped.
 pub const ANIMATION_REQUEST_MIN_INTERVAL: Duration = Duration::from_millis(8);
 /// Minimum age of a cached anchored answer; the Start-window process validation
-/// (owned by WS-3) must not run on the 200 ms guard tick.
+/// (owned by) must not run on the 200 ms guard tick.
 pub const ANCHOR_CACHE_TTL: Duration = Duration::from_secs(2);
 
 /// Pure throttle decision for the cross-process overlap scan.
@@ -37,48 +36,15 @@ pub fn overlap_scan_due(
 ///
 /// When `Reduced`, transitions resolve immediately to their final target state instead of
 /// running spring/frame loops (never freezing the dock or hiding target states).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MotionPolicy {
-    Full,
-    Reduced,
-}
+pub use opentaskbar_design::tokens::{
+    MotionPolicy, effective_animations_enabled, resolve_motion_policy,
+};
+pub use opentaskbar_ui::chip_spec::{
+    QUICK_SETTINGS_ZONES, QuickSettingsLayout, quick_settings_drawn_zones, quick_settings_layout,
+    quick_settings_zone,
+};
 
-impl MotionPolicy {
-    pub fn allows_motion(self) -> bool {
-        matches!(self, Self::Full)
-    }
-}
-
-/// Resolves the effective motion policy combining the in-app toggle, Focus Mode, and
-/// OS `SPI_GETCLIENTAREAANIMATION` preference.
-pub fn resolve_motion_policy(
-    animations_enabled: bool,
-    focus_mode: bool,
-    os_client_area_animations: bool,
-) -> MotionPolicy {
-    if animations_enabled && !focus_mode && os_client_area_animations {
-        MotionPolicy::Full
-    } else {
-        MotionPolicy::Reduced
-    }
-}
-
-/// `DockSettings.EffectiveAnimationsEnabled`: the app toggle plus Focus Mode.
-pub fn effective_animations_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
-    animations_enabled && !focus_mode
-}
-
-/// Effective animation gate that also honors the Windows `SPI_GETCLIENTAREAANIMATION`
-/// accessibility preference for non-critical decorative motion (such as charging waves
-/// and secondary transitions).
-pub fn effective_decorative_motion_enabled(animations_enabled: bool, focus_mode: bool) -> bool {
-    resolve_motion_policy(
-        animations_enabled,
-        focus_mode,
-        crate::platform::win32::client_area_animations_enabled(),
-    )
-    .allows_motion()
-}
+pub use opentaskbar_ui::layout::effective_decorative_motion_enabled;
 
 /// Single gate for every magnification/fisheye path (app icons *and* shell
 /// buttons). Raw `animations_enabled` must never bypass Focus Mode.
@@ -89,6 +55,7 @@ pub fn fisheye_enabled(settings: &DockSettings) -> bool {
 
 /// Raised-cosine target scale shared by app slots and shell buttons.
 /// `expansion_fraction` is the captured budget fraction (1.0 = full radius).
+#[cfg(test)]
 pub fn fisheye_target_scale(
     settings: &DockSettings,
     pointer_x: Option<f32>,
@@ -106,9 +73,32 @@ pub fn fisheye_target_scale(
     )
 }
 
+#[cfg(test)]
 pub fn fisheye_target_scale_with_animations(
     settings: &DockSettings,
     animations: &opentaskbar_core::settings::IconAnimationSettings,
+    pointer_x: Option<f32>,
+    center_x: f32,
+    configured_max: f32,
+    expansion_fraction: f32,
+) -> f32 {
+    fisheye_target_scale_with_profile(
+        settings,
+        animations,
+        size_profile(settings),
+        pointer_x,
+        center_x,
+        configured_max,
+        expansion_fraction,
+    )
+}
+
+/// [`fisheye_target_scale_with_animations`] against a caller-resolved profile,
+/// so the influence radius uses the same cell/gap as the live frame layout.
+pub fn fisheye_target_scale_with_profile(
+    settings: &DockSettings,
+    animations: &opentaskbar_core::settings::IconAnimationSettings,
+    profile: SizeProfile,
     pointer_x: Option<f32>,
     center_x: f32,
     configured_max: f32,
@@ -120,7 +110,7 @@ pub fn fisheye_target_scale_with_animations(
     let Some(mx) = pointer_x else {
         return 1.0;
     };
-    let cell = size_profile(settings).cell + slot_gap(settings);
+    let cell = profile.cell + slot_gap_with(settings, profile);
     let reach = animations.magnify_range as f32 / 100.0;
     let radius = influence_radius_for_expansion(cell, expansion_fraction) * reach;
     compute_target_scale((mx - center_x).abs(), radius, configured_max)
@@ -166,13 +156,18 @@ pub fn vsync_tick_allowed(effective: bool, moving: bool) -> bool {
     effective && moving
 }
 
-/// Number of animation frames in an elapsed window, used for the pure tick counter
-/// tests and for `WM_APP_VSYNC` cadence checks.
-pub fn animation_tick_count(elapsed: Duration, interval: Duration) -> u32 {
-    if interval.is_zero() || elapsed.is_zero() {
-        return 0;
-    }
-    (elapsed.as_nanos() / interval.as_nanos()).min(u32::MAX as u128) as u32
+/// Whether the theme still wants a frame from this dock: a running transition
+/// it can show, or a generation whose final snapshot it has not painted yet.
+///
+/// `status` is the frame's theme status (see `ThemeManager::status`): passing a
+/// cached sample yields the same answer as re-locking the manager for each
+/// query, because theme mutations only happen on the dock's UI thread.
+pub fn theme_frame_wanted(
+    gate_open: bool,
+    status: opentaskbar_design::theme::ThemeStatus,
+    painted_generation: Option<u64>,
+) -> bool {
+    gate_open && (status.transition_active || painted_generation != Some(status.generation))
 }
 
 /// Rate limit for animation wake-ups: repeated calls within a single frame would
@@ -221,7 +216,7 @@ pub fn take_deferred_reload(pending: &mut bool) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// WS-8 live dock policies. Pure so draw / hit-test / host wiring share one
+// live dock policies. Pure so draw / hit-test / host wiring share one
 // decision table and every gate is unit-testable without a desktop session.
 // ---------------------------------------------------------------------------
 
@@ -283,6 +278,12 @@ pub fn secondary_apps_all_monitors(settings: &DockSettings) -> bool {
     matches!(settings.secondary_apps, SecondaryAppScope::AllMonitors)
 }
 
+/// Full docks share pinned layout independently of the running-window scope.
+/// Mirroring the layout must not mirror window ownership.
+pub(crate) fn monitor_local_apps(settings: &DockSettings, monitor_count: usize) -> bool {
+    monitor_count > 1 && settings.show_on_all_monitors && !secondary_apps_all_monitors(settings)
+}
+
 /// Notification badge accumulation for an EVENT_SYSTEM_ALERT. Counts saturate
 /// at 99 (`+99` is the widest badge the chip can paint).
 pub fn notification_badge_count(current: u32, increment: u32) -> u32 {
@@ -307,19 +308,22 @@ pub fn vsync_repost_allowed(already_reposted: bool) -> bool {
     !already_reposted
 }
 
-/// Minimum age of a cross-process window snapshot. `sync_slots` runs on the
-/// 800 ms TIMER_POLL; it reuses the last snapshot between due deadlines and
-/// never performs `EnumWindows + OpenProcess` directly on the UI thread.
-pub const WINDOW_SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(750);
-pub fn window_snapshot_due(last: Option<Instant>, in_flight: bool, now: Instant) -> bool {
-    !in_flight
-        && last.is_none_or(|at| now.saturating_duration_since(at) >= WINDOW_SNAPSHOT_MIN_INTERVAL)
-}
-
 /// How old a shared enumeration pass a *periodic* snapshot may accept. Docks on
 /// several monitors poll on independent 800 ms timers; within this window they
 /// reuse one `EnumWindows` + PropertyStore pass instead of each paying for it.
 pub const PERIODIC_WINDOW_SNAPSHOT_MAX_AGE: Duration = Duration::from_millis(250);
+
+/// Cadence of the periodic window-inventory reconciliation when no shell event
+/// marked the inventory dirty. Creation, destruction, activation and caption
+/// changes request a pass immediately; this is only the safety net for changes
+/// without a notification (UWP hosting, DWM cloak, in-place AUMID). The in-flight
+/// gate still coalesces urgent requests.
+pub const PERIODIC_WINDOW_SNAPSHOT_RECONCILE: Duration = Duration::from_secs(2);
+
+/// Whether the periodic safety-net pass is due. Urgent passes do not use this.
+pub fn window_snapshot_reconcile_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= PERIODIC_WINDOW_SNAPSHOT_RECONCILE)
+}
 
 /// `max_age` for a window snapshot request: urgent scans (window creation or
 /// activation follow-ups, a pruned closed window) always force a fresh pass.
@@ -421,6 +425,7 @@ impl WindowCreationFollowUp {
     }
 
     /// True while a follow-up chain is still pending.
+    #[cfg(test)]
     pub fn is_active(&self) -> bool {
         self.armed
     }
@@ -567,381 +572,23 @@ pub fn apply_widget_order<'a>(ids: &[&'a str], order: &[String]) -> Vec<&'a str>
     out
 }
 
-/// Swaps `widget_id` one step earlier (`-1`) or later (`+1`) inside the visible
-/// order and returns the new persisted `widget_order` (canonical ids, hidden
-/// entries kept after the visible ones). `None` when the move is impossible.
-pub fn move_widget_in_order(
-    visible: &[&str],
-    order: &[String],
-    widget_id: &str,
-    offset: i32,
-) -> Option<Vec<String>> {
-    use opentaskbar_core::settings::canonical_widget_setting_id;
-    if offset != -1 && offset != 1 {
-        return None;
-    }
-    let pos = visible
-        .iter()
-        .position(|id| widget_order_matches(id, widget_id))?;
-    let target = pos as isize + offset as isize;
-    if target < 0 || target as usize >= visible.len() {
-        return None;
-    }
-    let mut moved: Vec<&str> = visible.to_vec();
-    moved.swap(pos, target as usize);
-    let mut out: Vec<String> = moved
-        .iter()
-        .map(|id| canonical_widget_setting_id(id))
-        .collect();
-    for entry in order {
-        if !out.iter().any(|id| widget_order_matches(id, entry)) {
-            out.push(entry.clone());
-        }
-    }
-    Some(out)
+/// Keep overflow compaction at or above the chip's compact density width.
+pub(crate) fn quick_settings_min_width_dips(buttons: usize) -> f32 {
+    opentaskbar_ui::chip_spec::quick_settings_chip_width(buttons) * 0.82
 }
 
-/// Controls the Quick Settings chip can show, in the flyout's 3x3 grid order (the chip
-/// keeps that order, so a selection is fully described by a bit mask).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum QuickChipItem {
-    Wifi,
-    Bluetooth,
-    NightLight,
-    Airplane,
-    Focus,
-    Hotspot,
-    Project,
-    Accessibility,
-    Microphone,
-    /// Fork: wired link state; "on" means a cable is connected.
-    Ethernet,
-    /// Fork: output volume; "on" means muted. The wheel steps it by 1%.
-    Volume,
-}
-
-impl QuickChipItem {
-    pub const ALL: [Self; 11] = [
-        Self::Wifi,
-        Self::Bluetooth,
-        Self::NightLight,
-        Self::Airplane,
-        Self::Focus,
-        Self::Hotspot,
-        Self::Project,
-        Self::Accessibility,
-        Self::Microphone,
-        Self::Ethernet,
-        Self::Volume,
-    ];
-    /// The chip has room for three controls next to the flyout chevron.
-    pub const MAX_ON_CHIP: usize = 3;
-
-    #[must_use]
-    pub const fn bit(self) -> u16 {
-        1 << self as u16
+/// Click position on the original Screenshot chip that captures the mode under `rel_x` in
+/// the chosen look, whose capture zones may differ in width.
+pub(crate) fn screenshot_click_x(
+    look: opentaskbar_core::settings::ChipLook,
+    rel_x: f32,
+    width: f32,
+) -> f32 {
+    if look.is_original() {
+        return rel_x;
     }
-
-    /// Stable settings key.
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Wifi => "wifi",
-            Self::Bluetooth => "bluetooth",
-            Self::NightLight => "nightlight",
-            Self::Airplane => "airplane",
-            Self::Focus => "focus",
-            Self::Hotspot => "hotspot",
-            Self::Project => "project",
-            Self::Accessibility => "accessibility",
-            Self::Microphone => "microphone",
-            Self::Ethernet => "ethernet",
-            Self::Volume => "volume",
-        }
-    }
-
-    #[must_use]
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|item| item.key().eq_ignore_ascii_case(key.trim()))
-    }
-
-    /// Localization key of the control's name.
-    #[must_use]
-    pub const fn label_key(self) -> &'static str {
-        match self {
-            Self::Wifi => "WiFi",
-            Self::Bluetooth => "Bluetooth",
-            Self::NightLight => "NightLight",
-            Self::Airplane => "QuickAirplaneMode",
-            Self::Focus => "Focus",
-            Self::Hotspot => "QuickMobileHotspot",
-            Self::Project => "QuickProject",
-            Self::Accessibility => "QuickAccessibility",
-            Self::Microphone => "Microphone",
-            Self::Ethernet => "QuickEthernet",
-            Self::Volume => "Volume",
-        }
-    }
-
-    /// Segoe Fluent glyph shared by the chip and the flyout grid.
-    #[must_use]
-    pub const fn glyph(self) -> u16 {
-        match self {
-            Self::Wifi => 0xE701,
-            Self::Bluetooth => 0xE702,
-            Self::NightLight => 0xE708,
-            Self::Airplane => 0xF71D,
-            Self::Focus => 0xE7ED,
-            Self::Hotspot => 0xE704,
-            Self::Project => 0xEC15,
-            Self::Accessibility => 0xE776,
-            Self::Microphone => 0xE720,
-            Self::Ethernet => 0xE839,
-            Self::Volume => 0xE767,
-        }
-    }
-
-    /// The glyph as a one-character string, for text-based icon slots.
-    #[must_use]
-    pub const fn glyph_str(self) -> &'static str {
-        match self {
-            Self::Wifi => "\u{E701}",
-            Self::Bluetooth => "\u{E702}",
-            Self::NightLight => "\u{E708}",
-            Self::Airplane => "\u{F71D}",
-            Self::Focus => "\u{E7ED}",
-            Self::Hotspot => "\u{E704}",
-            Self::Project => "\u{EC15}",
-            Self::Accessibility => "\u{E776}",
-            Self::Microphone => "\u{E720}",
-            Self::Ethernet => "\u{E839}",
-            Self::Volume => "\u{E767}",
-        }
-    }
-
-    /// Glyph for the control's state: a muted microphone is struck through.
-    #[must_use]
-    pub const fn state_glyph(self, on: bool) -> u16 {
-        if on && matches!(self, Self::Microphone) {
-            0xEC54
-        } else if on && matches!(self, Self::Volume) {
-            0xE74F
-        } else if !on && matches!(self, Self::Ethernet) {
-            0xEB55
-        } else {
-            self.glyph()
-        }
-    }
-
-    /// [`Self::state_glyph`] as a one-character string.
-    #[must_use]
-    pub const fn state_glyph_str(self, on: bool) -> &'static str {
-        if on && matches!(self, Self::Microphone) {
-            "\u{EC54}"
-        } else if on && matches!(self, Self::Volume) {
-            "\u{E74F}"
-        } else if !on && matches!(self, Self::Ethernet) {
-            "\u{EB55}"
-        } else {
-            self.glyph_str()
-        }
-    }
-
-    /// The microphone's "on" state means muted, which warns instead of reading as enabled.
-    #[must_use]
-    pub const fn warns_when_on(self) -> bool {
-        matches!(self, Self::Microphone | Self::Volume)
-    }
-
-    /// Volume always reads as live (accent), and red once muted.
-    #[must_use]
-    pub const fn always_lit(self) -> bool {
-        matches!(self, Self::Volume)
-    }
-
-    /// Whether the flyout grid shows a tile for the control (volume has its own slider).
-    #[must_use]
-    pub const fn in_flyout_grid(self) -> bool {
-        !matches!(self, Self::Volume)
-    }
-
-    /// A dropped Ethernet link warns (red) instead of reading as merely off.
-    #[must_use]
-    pub const fn warns_when_off(self) -> bool {
-        matches!(self, Self::Ethernet)
-    }
-
-    /// Whether the control shows its warning color in state `on`.
-    #[must_use]
-    pub const fn warns(self, on: bool) -> bool {
-        (on && self.warns_when_on()) || (!on && self.warns_when_off())
-    }
-
-    /// Button id of the control in the Quick Settings flyout grid.
-    #[must_use]
-    pub const fn flyout_id(self) -> u32 {
-        match self {
-            Self::Wifi => 100,
-            Self::Bluetooth => 101,
-            Self::NightLight => 102,
-            Self::Airplane => 103,
-            Self::Focus => 110,
-            Self::Hotspot => 114,
-            Self::Project => 113,
-            Self::Accessibility => 115,
-            Self::Microphone => 120,
-            Self::Ethernet => 117,
-            Self::Volume => 118,
-        }
-    }
-
-    /// Wi-Fi and Bluetooth carry a picker chevron beside their toggle.
-    #[must_use]
-    pub const fn has_picker(self) -> bool {
-        matches!(self, Self::Wifi | Self::Bluetooth | Self::Volume)
-    }
-}
-
-/// Wi-Fi, Bluetooth and Night light: the chip's controls before it was configurable.
-pub const QUICK_CHIP_DEFAULT_MASK: u16 = 0b111;
-
-static QUICK_CHIP_MASK: std::sync::atomic::AtomicU16 =
-    std::sync::atomic::AtomicU16::new(QUICK_CHIP_DEFAULT_MASK);
-
-/// Chip controls for a selection mask, in flyout order, at most [`QuickChipItem::MAX_ON_CHIP`];
-/// an empty selection falls back to the default trio.
-#[must_use]
-pub fn quick_chip_items_from_mask(mask: u16) -> Vec<QuickChipItem> {
-    let pick = |mask: u16| -> Vec<QuickChipItem> {
-        QuickChipItem::ALL
-            .into_iter()
-            .filter(|item| mask & item.bit() != 0)
-            .take(QuickChipItem::MAX_ON_CHIP)
-            .collect()
-    };
-    let items = pick(mask);
-    if items.is_empty() {
-        pick(QUICK_CHIP_DEFAULT_MASK)
-    } else {
-        items
-    }
-}
-
-/// Publishes the selection the chip was last built with, for hit-testing paths that do not
-/// carry the settings (hover zones, tooltips anchored by the island geometry).
-pub fn set_quick_chip_mask(mask: u16) {
-    QUICK_CHIP_MASK.store(mask, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Controls currently shown on the chip.
-#[must_use]
-pub fn quick_chip_items() -> Vec<QuickChipItem> {
-    quick_chip_items_from_mask(QUICK_CHIP_MASK.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Hover/click zone of the full-flyout chevron. Slot `i` uses zone `2 * i` for its
-/// toggle and `2 * i + 1` for its picker chevron.
-pub const QUICK_SETTINGS_PANEL_ZONE: u8 = 6;
-pub const QUICK_SETTINGS_PAD: f32 = 4.0;
-pub const QUICK_SETTINGS_GAP: f32 = 10.0;
-pub const QUICK_SETTINGS_ICON_WIDTH: f32 = 32.0;
-pub const QUICK_SETTINGS_CHEVRON_WIDTH: f32 = 18.0;
-/// Round single-control button (Night light and every control without a picker).
-pub const QUICK_SETTINGS_SINGLE_WIDTH: f32 = 30.0;
-pub const QUICK_SETTINGS_PANEL_WIDTH: f32 = 30.0;
-
-/// Horizontal layout of the chip's segmented control group, shared by paint and hit-test.
-#[derive(Clone, Debug, PartialEq)]
-pub struct QuickChipGeometry {
-    pub start: f32,
-    pub total: f32,
-    /// `(left, icon_width, chevron_width)` per slot; `chevron_width` is `0` without a picker.
-    pub slots: Vec<(f32, f32, f32)>,
-    pub panel_left: f32,
-}
-
-#[must_use]
-pub fn quick_settings_geometry(items: &[QuickChipItem], width: f32) -> QuickChipGeometry {
-    let w = if width.is_finite() && width > 1.0 {
-        width
-    } else {
-        1.0
-    };
-    let widths: Vec<(f32, f32)> = items
-        .iter()
-        .map(|item| {
-            if item.has_picker() {
-                (QUICK_SETTINGS_ICON_WIDTH, QUICK_SETTINGS_CHEVRON_WIDTH)
-            } else {
-                (QUICK_SETTINGS_SINGLE_WIDTH, 0.0)
-            }
-        })
-        .collect();
-    let total = widths.iter().map(|(icon, chev)| icon + chev).sum::<f32>()
-        + QUICK_SETTINGS_GAP * widths.len() as f32
-        + QUICK_SETTINGS_PANEL_WIDTH;
-    let start = ((w - total) * 0.5).max(QUICK_SETTINGS_PAD);
-    let mut left = start;
-    let slots = widths
-        .into_iter()
-        .map(|(icon, chev)| {
-            let slot = (left, icon, chev);
-            left += icon + chev + QUICK_SETTINGS_GAP;
-            slot
-        })
-        .collect();
-    QuickChipGeometry {
-        start,
-        total,
-        slots,
-        panel_left: left,
-    }
-}
-
-/// Chip width that fits `items` exactly: the control group's container reaches
-/// the chip's edges, so no empty space is left at either end.
-#[must_use]
-pub fn quick_settings_chip_width(items: &[QuickChipItem]) -> f32 {
-    quick_settings_geometry(items, 1.0).total + QUICK_SETTINGS_PAD * 2.0
-}
-
-/// Zone under `rel_x` for the controls currently on the chip.
-#[must_use]
-pub fn quick_settings_zone(rel_x: f32, width: f32) -> u8 {
-    quick_settings_zone_for(&quick_chip_items(), rel_x, width)
-}
-
-/// Zone under `rel_x` for `items`: the gap before a control belongs to it, and everything
-/// right of the last control opens the full flyout.
-#[must_use]
-pub fn quick_settings_zone_for(items: &[QuickChipItem], rel_x: f32, width: f32) -> u8 {
-    let x = if rel_x.is_finite() {
-        rel_x.max(0.0)
-    } else {
-        0.0
-    };
-    let geometry = quick_settings_geometry(items, width);
-    for (index, (left, icon, chev)) in geometry.slots.into_iter().enumerate() {
-        let zone = (index * 2) as u8;
-        if x < left + icon {
-            return zone;
-        }
-        if chev > 0.0 && x < left + icon + chev {
-            return zone + 1;
-        }
-    }
-    QUICK_SETTINGS_PANEL_ZONE
-}
-
-/// The portrait Quick Settings summary retains its single Wi-Fi toggle action.
-pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32 {
-    if id == "quicksettings" && vertical {
-        0.0
-    } else {
-        rel_x
-    }
+    let zone = opentaskbar_ui::chip_look::capture_zone(look, rel_x, width);
+    (f32::from(zone) + 0.5) * width / 3.0
 }
 
 // ---------------------------------------------------------------------------
@@ -950,8 +597,6 @@ pub(crate) fn widget_direct_click_x(id: &str, rel_x: f32, vertical: bool) -> f32
 
 /// Row cap for one folder-stack flyout.
 pub const STACK_FLYOUT_MAX_ITEMS: usize = 40;
-/// Item counts in the hover tooltip are re-read at most this often.
-pub const STACK_COUNT_TTL: Duration = Duration::from_secs(2);
 
 /// One child of a folder stack (pure data, filled by the dock from `read_dir`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -980,40 +625,6 @@ pub fn stack_entry_visible(name: &str, hidden: bool, system: bool) -> bool {
     is_stack_visible_file(name)
 }
 
-/// Folders first (alphabetical), then files newest-first, capped at `cap`.
-/// Precomputes lowercase sort keys once per entry and partitions to the top
-/// `cap` entries before sorting so large folders never allocate per comparison.
-pub fn order_stack_entries(entries: Vec<StackEntry>, cap: usize) -> Vec<StackEntry> {
-    if cap == 0 || entries.is_empty() {
-        return Vec::new();
-    }
-    let mut keyed: Vec<(String, StackEntry)> = entries
-        .into_iter()
-        .map(|entry| (entry.name.to_lowercase(), entry))
-        .collect();
-    let cmp = |(ka, a): &(String, StackEntry), (kb, b): &(String, StackEntry)| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| {
-                if a.is_dir {
-                    ka.cmp(kb)
-                } else {
-                    b.modified_secs
-                        .cmp(&a.modified_secs)
-                        .then_with(|| ka.cmp(kb))
-                }
-            })
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.path.cmp(&b.path))
-    };
-    if keyed.len() > cap {
-        keyed.select_nth_unstable_by(cap, cmp);
-        keyed.truncate(cap);
-    }
-    keyed.sort_by(cmp);
-    keyed.into_iter().map(|(_, entry)| entry).collect()
-}
-
 /// Display label of a stack folder: its last path component, or the path itself
 /// for drive roots (`C:\`).
 pub fn stack_label(path: &str) -> String {
@@ -1033,11 +644,6 @@ pub fn stack_tooltip(label: &str, count: Option<usize>) -> String {
     }
 }
 
-/// True when a cached `(read_at, count)` pair is still fresh.
-pub fn stack_count_fresh(cached: Option<(Instant, usize)>, now: Instant) -> bool {
-    cached.is_some_and(|(at, _)| now.saturating_duration_since(at) < STACK_COUNT_TTL)
-}
-
 /// Appends `folder` to the stack list unless it is already present (case-insensitive).
 pub fn add_stack_folder(folders: &mut Vec<String>, folder: &str) -> bool {
     let trimmed = folder.trim();
@@ -1046,4 +652,48 @@ pub fn add_stack_folder(folders: &mut Vec<String>, folder: &str) -> bool {
     }
     folders.push(trimmed.to_owned());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opentaskbar_design::theme::ThemeStatus;
+
+    fn status(generation: u64, transition_active: bool) -> ThemeStatus {
+        ThemeStatus {
+            generation,
+            transition_active,
+            transition_exists: transition_active,
+        }
+    }
+
+    /// The cached per-frame status must decide exactly like the individual
+    /// locked queries it replaces (`theme_transition_active` + `generation`).
+    #[test]
+    fn theme_frame_wanted_agrees_with_the_individual_theme_queries() {
+        for gate in [false, true] {
+            for theme in [status(7, true), status(7, false), status(8, false)] {
+                for painted in [None, Some(6), Some(7), Some(8)] {
+                    let locked =
+                        gate && (theme.transition_active || painted != Some(theme.generation));
+                    assert_eq!(
+                        theme_frame_wanted(gate, theme, painted),
+                        locked,
+                        "gate={gate} theme={theme:?} painted={painted:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn theme_frame_wanted_keeps_a_fade_and_owes_the_final_repaint() {
+        // A running fade keeps frames even when the generation is painted.
+        assert!(theme_frame_wanted(true, status(7, true), Some(7)));
+        // An expired transition still owes exactly one final repaint.
+        assert!(theme_frame_wanted(true, status(7, false), Some(6)));
+        assert!(!theme_frame_wanted(true, status(7, false), Some(7)));
+        // A hidden dock defers the repaint instead of dropping it.
+        assert!(!theme_frame_wanted(false, status(7, true), None));
+    }
 }

@@ -1,20 +1,20 @@
 //! Reads Windows taskbar pinned shortcuts (`.lnk`), mirroring OpenTaskbar the reference //! `WindowsTaskbarPinImporter`: resolves `PKEY_AppUserModel_ID`,
 //! `PKEY_Link_TargetParsingPath` (`::{4234d49b-0245-4df3-b780-3893943456e1}\<AUMID>`),
 //! `IShellLinkW::GetIconLocation`, and `IShellLinkW::GetPath`.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::map_unwrap_or
 )]
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::System::Com::StructuredStorage::{
@@ -41,8 +41,13 @@ use opentaskbar_core::i18n as loc;
 use super::taskbar_pin_monitor::extract_aumids;
 
 mod launch;
+pub use launch::{
+    DiskCleanupTarget, STORAGE_SENSE_URI, launch_disk_cleanup, resolve_disk_cleanup_target,
+    validate_drive_letter,
+};
 use launch::{
     launch as launch_via_shell, launch_app as launch_app_via_shell,
+    launch_app_on_monitor as launch_app_on_monitor_via_shell,
     launch_elevated as launch_elevated_via_shell, launch_with_args as launch_with_args_via_shell,
 };
 
@@ -100,20 +105,35 @@ pub fn launch_app(source: String, window: Option<usize>, elevated: bool) {
     launch_app_via_shell(source, window, elevated);
 }
 
+/// Launches from a dock, passing its display to the Windows Shell when available.
+pub fn launch_app_on_monitor(
+    source: String,
+    window: Option<usize>,
+    elevated: bool,
+    dock: usize,
+    monitor: crate::monitors::MonitorInfo,
+) {
+    if let Some(explorer) = explorer_launch_target(&source) {
+        launch_app_on_monitor_via_shell(explorer, None, elevated, dock, monitor);
+    } else {
+        launch_app_on_monitor_via_shell(source, window, elevated, dock, monitor);
+    }
+}
+
 /// `System.AppUserModel.ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5`).
-const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
+pub(super) const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
     pid: 5,
 };
 
 /// `System.Link.TargetParsingPath` (`{B9B4B3FC-2B51-4A42-B5D8-324146AFCF25}, 2`).
-const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
+pub(super) const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xB9B4_B3FC_2B51_4A42_B5D8_3241_46AF_CF25),
     pid: 2,
 };
 
-const APPS_FOLDER_CLSID_PREFIX: &str = "::{4234d49b-0245-4df3-b780-3893943456e1}\\";
-const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
+pub(super) const APPS_FOLDER_CLSID_PREFIX: &str = "::{4234d49b-0245-4df3-b780-3893943456e1}\\";
+pub(super) const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
 const EXPLORER_AUMID: &str = "Microsoft.Windows.Explorer";
 
 fn is_packaged_aumid(id: &str) -> bool {
@@ -330,6 +350,95 @@ fn is_frame_host_spec(spec: &str) -> bool {
     file.eq_ignore_ascii_case("ApplicationFrameHost.exe")
 }
 
+// ---------------------------------------------------------------------------
+// Identity resolution memo + resolution counter
+// ---------------------------------------------------------------------------
+// Resolving a pin spec ([`pin_from_path`]), a packaged AUMID
+// ([`resolve_packaged_app`]), a `WindowsApps` executable
+// ([`resolve_windowsapps_aumid`]) or a branded sibling icon
+// ([`sibling_icon_for_exe`]) touches the filesystem, the package family
+// registry or an STA COM shell object. The dock slot rebuild runs these for
+// every (group member x slot) and (group member x window) pair on each poll
+// tick and shell hook, so the results are memoized per exact spec in a
+// bounded process-wide cache: after warm-up a rebuild performs zero real
+// resolutions and reduces to in-memory string comparison.
+
+thread_local! {
+    /// Real filesystem/COM identity resolutions performed on this thread. Hot
+    /// paths (the dock slot rebuild) must keep this constant after warm-up;
+    /// the performance regression test observes it around a full rebuild.
+    /// Per thread so parallel tests cannot disturb each other's counts.
+    static IDENTITY_RESOLUTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Upper bound of memoized specs per value shape; an overflowing map is
+/// cleared wholesale (the same policy as the `registered_app_name` cache).
+const IDENTITY_MEMO_MAX_ENTRIES: usize = 512;
+
+/// A memo entry older than this is resolved again, so a change no reload or
+/// invalidation observed (a manually edited shortcut, a packaged-app update)
+/// is picked up within a minute.
+const IDENTITY_MEMO_TTL: Duration = Duration::from_secs(60);
+
+type MemoEntry<T> = (Instant, T);
+type MemoMap<T> = Mutex<HashMap<String, MemoEntry<T>>>;
+type PinMemoMap = MemoMap<Option<PinnedApp>>;
+
+static PIN_MEMO: LazyLock<PinMemoMap> = LazyLock::new(Default::default);
+static STRING_MEMO: LazyLock<MemoMap<Option<String>>> = LazyLock::new(Default::default);
+
+/// Number of real (non-memoized) identity resolutions performed so far on
+/// the calling thread.
+pub fn identity_resolution_count() -> u64 {
+    IDENTITY_RESOLUTIONS.with(Cell::get)
+}
+
+/// Zeroes [`identity_resolution_count`] for the calling thread.
+pub fn reset_identity_resolution_count() {
+    IDENTITY_RESOLUTIONS.with(|count| count.set(0));
+}
+
+/// Drops every memoized identity so the next lookup re-resolves from the
+/// filesystem/package store. The dock calls this whenever settings or pins
+/// change (see `load_effective_pins`).
+pub fn invalidate_identity_memos() {
+    PIN_MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    STRING_MEMO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
+/// One memo lookup: a fresh hit clones the cached value (including cached
+/// misses), a miss counts as a real resolution, runs `resolve` and refills.
+fn memo_resolve<T: Clone>(
+    memo: &Mutex<HashMap<String, (Instant, T)>>,
+    key: &str,
+    resolve: impl FnOnce() -> T,
+) -> T {
+    let now = Instant::now();
+    let fresh_hit = memo
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .filter(|(resolved_at, _)| now.saturating_duration_since(*resolved_at) < IDENTITY_MEMO_TTL)
+        .map(|(_, value)| value.clone());
+    if let Some(hit) = fresh_hit {
+        return hit;
+    }
+    IDENTITY_RESOLUTIONS.with(|count| count.set(count.get().saturating_add(1)));
+    let value = resolve();
+    let mut map = memo.lock().unwrap_or_else(PoisonError::into_inner);
+    if map.len() >= IDENTITY_MEMO_MAX_ENTRIES {
+        map.clear();
+    }
+    map.insert(key.to_owned(), (now, value.clone()));
+    value
+}
+
 /// Prefers a branded `.ico` shipped next to a classic executable.
 ///
 /// Many Windows shortcuts (including LibreWolf's taskbar pin) leave
@@ -339,6 +448,12 @@ fn is_frame_host_spec(spec: &str) -> bool {
 /// sibling `librewolf.ico`. Windows Explorer shows that sibling ico because the
 /// Start Menu shortcut points at it, so taskbar buttons should too.
 fn sibling_icon_for_exe(exe_path: &str) -> Option<String> {
+    memo_resolve(&STRING_MEMO, &format!("icon:{}", exe_path.trim()), || {
+        sibling_icon_for_exe_uncached(exe_path)
+    })
+}
+
+fn sibling_icon_for_exe_uncached(exe_path: &str) -> Option<String> {
     let path = Path::new(exe_path.trim());
     if !path.is_file()
         || !path
@@ -435,7 +550,16 @@ fn expand_env_vars(input: &str) -> String {
 
 /// Resolves a `WindowsApps\<PackageFullName>\...` executable path to a packaged app ID.
 /// Mirrors `ApplicationIconProvider.TryResolvePackagedAppUserModelId`.
+/// Memoized per exact path (see the identity memo section above).
 pub fn resolve_windowsapps_aumid(exe_path: &str) -> Option<String> {
+    memo_resolve(
+        &STRING_MEMO,
+        &format!("winapps:{}", exe_path.trim()),
+        || resolve_windowsapps_aumid_uncached(exe_path),
+    )
+}
+
+fn resolve_windowsapps_aumid_uncached(exe_path: &str) -> Option<String> {
     let exe = Path::new(exe_path);
     let package_root = exe.ancestors().skip(1).find(|dir| {
         dir.parent()
@@ -883,7 +1007,7 @@ pub(super) fn package_install_roots(family: &str) -> impl Iterator<Item = PathBu
 fn fallback_packaged_name(family: &str, app: &str) -> String {
     let package = family.rsplit_once('_').map_or(family, |(name, _)| name);
     if package.eq_ignore_ascii_case("windows.immersivecontrolpanel") {
-        return loc::t("Settings");
+        return loc::t(loc::Key::Settings).to_owned();
     }
     if !app.is_empty() && !app.eq_ignore_ascii_case("app") && !app.contains('.') {
         return app.to_owned();
@@ -897,11 +1021,18 @@ fn fallback_packaged_name(family: &str, app: &str) -> String {
 }
 
 /// Resolves a packaged or inbox AUMID to a durable AppsFolder pin.
+/// Memoized per exact AUMID (see the identity memo section above).
 pub fn resolve_packaged_app(aumid: &str) -> Option<PinnedApp> {
+    memo_resolve(&PIN_MEMO, &format!("aumid:{}", aumid.trim()), || {
+        resolve_packaged_app_uncached(aumid)
+    })
+}
+
+fn resolve_packaged_app_uncached(aumid: &str) -> Option<PinnedApp> {
     let launch_path = format!("{APPS_FOLDER_PREFIX}{aumid}");
     if aumid.eq_ignore_ascii_case(EXPLORER_AUMID) {
         return Some(PinnedApp {
-            name: loc::t("OpenFileExplorer"),
+            name: loc::t(loc::Key::OpenFileExplorer).to_owned(),
             launch_path: launch_path.clone(),
             target_exe: std::env::var_os("SystemRoot").map(|root| {
                 PathBuf::from(root)
@@ -977,11 +1108,13 @@ pub fn import_packaged_pins() -> Vec<PinnedApp> {
 /// that no longer exists on disk. Windows 11 still leaves the legacy
 /// `.lnk` in `User Pinned\TaskBar` after a Store app is unpinned or updated,
 /// but the live pin lives only in the Taskband Favorites blob (imported via
-/// [`import_packaged_pins`] with the *current* install roots). A stale
-/// `.lnk` therefore surfaces as a ghost pin that cannot launch and whose
-/// icon cannot resolve, so it is dropped here.
+/// [`import_packaged_pins`] with the *current* install roots). Whether a
+/// `WindowsApps` path exists cannot be decided by a stat from a non-elevated
+/// process (its ACLs hide the files), so this uses the same "cannot tell means
+/// keep" policy as the cache: a pin is only dropped when its target is outside
+/// `WindowsApps` and missing.
 fn is_stale_packaged_pin(pin: &PinnedApp) -> bool {
-    is_stale_packaged_pin_with(pin, |path| Path::new(path).exists())
+    is_stale_packaged_pin_with(pin, target_still_valid)
 }
 
 fn is_stale_packaged_pin_with(pin: &PinnedApp, exists: impl Fn(&str) -> bool) -> bool {
@@ -995,6 +1128,274 @@ fn is_stale_packaged_pin_with(pin: &PinnedApp, exists: impl Fn(&str) -> bool) ->
     normalized.contains(r"\windowsapps\") && !normalized.ends_with(r"\windowsapps")
 }
 
+// --- persistent shortcut enrichment cache -----------------------------------
+//
+// Resolving a `.lnk` through the shell (IShellLinkW, property store, display
+// name) costs ~20 ms per pin. That enrichment is a pure function of the
+// shortcut file, the UI language and the installed apps, so it is cached on
+// disk and validated per entry. The cache is derived-only: the pin list always
+// comes from the pinned directory, and any cache failure is a miss - never a
+// removed pin. It stores the same user-profile paths the icon cache already
+// stores, under the same rust-cache directory.
+
+const PIN_CACHE_SCHEMA: u32 = 1;
+const PIN_CACHE_MAX_ENTRIES: usize = 512;
+/// Upper bound on the cache file read; a larger file is treated as corrupt.
+const PIN_CACHE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Bounds staleness when neither the shortcut nor the language changes but the
+/// app behind it does (for example a packaged app update keeps the `.lnk`).
+const PIN_CACHE_MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
+/// A pin whose enrichment fell back (no executable, no AUMID) may be a
+/// transient COM failure or an app that was just reinstalled, so it is retried
+/// far sooner than a complete entry while still being reused within a session.
+const PIN_CACHE_FALLBACK_MAX_AGE_SECS: u64 = 60 * 60;
+
+fn pin_cache_path() -> PathBuf {
+    opentaskbar_core::paths::rust_cache_dir().join("pin-cache.json")
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_secs())
+        .unwrap_or(0)
+}
+
+fn file_mtime_ns(meta: &fs::Metadata) -> u128 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_nanos())
+        .unwrap_or(0)
+}
+
+/// Whether a cached target executable still exists. Packaged apps live under
+/// `WindowsApps`, whose ACLs hide the files from non-elevated processes, so a
+/// failed stat there means "cannot tell" and must not invalidate the entry.
+fn target_still_valid(exe: &str) -> bool {
+    if exe.to_ascii_lowercase().contains(r"\windowsapps\") {
+        return true;
+    }
+    Path::new(exe).exists()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct PinCacheEntry {
+    schema: u32,
+    launch_path: String,
+    lnk_len: u64,
+    lnk_mtime_ns: u128,
+    language: String,
+    resolved_at: u64,
+    name: String,
+    target_exe: Option<String>,
+    aumid: Option<String>,
+    icon_source: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PinCacheFile {
+    schema: u32,
+    entries: Vec<PinCacheEntry>,
+}
+
+#[derive(Default)]
+struct PinCache {
+    entries: HashMap<String, PinCacheEntry>,
+    dirty: bool,
+}
+
+/// Whether an entry may still be reused at `now`. A timestamp in the future
+/// (the system clock moved back) counts as expired instead of as age zero, so
+/// a clock change can never extend an entry's lifetime; the next resolution
+/// rewrites it with the current time. Fallback entries (no target and no
+/// AUMID) expire much sooner because they may only reflect a transient
+/// failure or an app that has since been installed.
+fn entry_fresh(entry: &PinCacheEntry, now: u64) -> bool {
+    let max_age = if entry.target_exe.is_none() && entry.aumid.is_none() {
+        PIN_CACHE_FALLBACK_MAX_AGE_SECS
+    } else {
+        PIN_CACHE_MAX_AGE_SECS
+    };
+    entry.resolved_at <= now && now - entry.resolved_at < max_age
+}
+
+impl PinCache {
+    fn load(path: &Path) -> Self {
+        let mut cache = Self::default();
+        let Ok(meta) = fs::metadata(path) else {
+            return cache;
+        };
+        if meta.len() > PIN_CACHE_MAX_BYTES {
+            // Oversized: treat it as corrupt, resolve live and rewrite on save.
+            cache.dirty = true;
+            return cache;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            return cache;
+        };
+        let Ok(file) = serde_json::from_slice::<PinCacheFile>(&bytes) else {
+            // Corrupt cache: resolve live and rewrite it on save.
+            cache.dirty = true;
+            return cache;
+        };
+        if file.schema != PIN_CACHE_SCHEMA {
+            cache.dirty = true;
+            return cache;
+        }
+        for entry in file.entries {
+            if entry.schema != PIN_CACHE_SCHEMA
+                || entry.launch_path.is_empty()
+                || cache.entries.len() >= PIN_CACHE_MAX_ENTRIES
+            {
+                // Dropped entries are rewritten on save so they do not linger.
+                cache.dirty = true;
+                continue;
+            }
+            cache
+                .entries
+                .insert(entry.launch_path.to_lowercase(), entry);
+        }
+        cache
+    }
+
+    /// Returns the cached enrichment only when every input it depends on still
+    /// matches: schema, full launch path, shortcut length and mtime, UI
+    /// language, and a stored target executable that still exists.
+    fn cached(
+        &self,
+        launch_path: &str,
+        meta: &fs::Metadata,
+        language: &str,
+    ) -> Option<&PinCacheEntry> {
+        let entry = self.entries.get(&launch_path.to_lowercase())?;
+        (entry.schema == PIN_CACHE_SCHEMA
+            && entry.language == language
+            && entry.lnk_len == meta.len()
+            && entry.lnk_mtime_ns == file_mtime_ns(meta)
+            && entry.launch_path.eq_ignore_ascii_case(launch_path)
+            && entry_fresh(entry, now_unix())
+            && entry.target_exe.as_deref().is_none_or(target_still_valid))
+        .then_some(entry)
+    }
+
+    fn resolve(&mut self, name: String, launch_path: &str) -> PinnedApp {
+        let language = loc::language();
+        let meta = fs::metadata(launch_path).ok();
+        if let Some(meta) = meta.as_ref()
+            && let Some(entry) = self.cached(launch_path, meta, language)
+        {
+            return PinnedApp {
+                name: entry.name.clone(),
+                launch_path: launch_path.to_owned(),
+                target_exe: entry.target_exe.clone(),
+                aumid: entry.aumid.clone(),
+                icon_source: entry.icon_source.clone(),
+            };
+        }
+        let pin = pin_from_shortcut(name, launch_path);
+        if let Some(meta) = meta.as_ref() {
+            let entry = PinCacheEntry {
+                schema: PIN_CACHE_SCHEMA,
+                launch_path: launch_path.to_owned(),
+                lnk_len: meta.len(),
+                lnk_mtime_ns: file_mtime_ns(meta),
+                language: language.to_owned(),
+                resolved_at: now_unix(),
+                name: pin.name.clone(),
+                target_exe: pin.target_exe.clone(),
+                aumid: pin.aumid.clone(),
+                icon_source: pin.icon_source.clone(),
+            };
+            let key = launch_path.to_lowercase();
+            if self.entries.get(&key) != Some(&entry) {
+                self.dirty = true;
+            }
+            self.evict_for_insert(&key);
+            self.entries.insert(key, entry);
+        }
+        pin
+    }
+
+    /// Makes room for one more entry without discarding the whole cache: the
+    /// oldest resolved entry goes first, so entries for shortcuts that no
+    /// longer exist age out naturally.
+    fn evict_for_insert(&mut self, incoming: &str) {
+        if self.entries.len() < PIN_CACHE_MAX_ENTRIES || self.entries.contains_key(incoming) {
+            return;
+        }
+        if let Some(oldest) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.resolved_at)
+            .map(|(key, _)| key.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn save(&mut self, path: &Path) {
+        if !self.dirty {
+            return;
+        }
+        let mut entries: Vec<PinCacheEntry> = self.entries.values().cloned().collect();
+        // Stable order keeps rewrites byte-identical when nothing changed.
+        entries.sort_by(|a, b| a.launch_path.cmp(&b.launch_path));
+        let Ok(json) = serde_json::to_vec(&PinCacheFile {
+            schema: PIN_CACHE_SCHEMA,
+            entries,
+        }) else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let temporary = parent.join(format!(
+            "pin-cache.{}.{}.tmp",
+            std::process::id(),
+            PIN_CACHE_TMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        if fs::write(&temporary, &json).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        if atomic_replace_file(&temporary, path).is_err() {
+            let _ = fs::remove_file(&temporary);
+            return;
+        }
+        self.dirty = false;
+    }
+}
+
+static PIN_CACHE_TMP_SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Publishes a complete file over `target` in one step so concurrent readers
+/// (dock, settings) never observe a torn cache.
+fn atomic_replace_file(temporary: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let from: Vec<u16> = temporary.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both paths are NUL-terminated and stay live for the call.
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 pub fn load_pins() -> Vec<PinnedApp> {
     let dir = pins_dir();
     let entries = fs::read_dir(&dir).ok();
@@ -1002,6 +1403,7 @@ pub fn load_pins() -> Vec<PinnedApp> {
     // the initialization (or tolerates a thread already in an apartment).
     let _com = super::com::ComApartment::sta();
 
+    let mut cache = PinCache::load(&pin_cache_path());
     let items: Vec<PinnedApp> = entries
         .into_iter()
         .flatten()
@@ -1017,9 +1419,10 @@ pub fn load_pins() -> Vec<PinnedApp> {
             }
             let name = path.file_stem()?.to_string_lossy().into_owned();
             let launch_path = path.to_string_lossy().into_owned();
-            Some(pin_from_shortcut(name, &launch_path))
+            Some(cache.resolve(name, &launch_path))
         })
         .collect();
+    cache.save(&pin_cache_path());
 
     // Windows 11 stores packaged pins only in the Taskband blob; merge them
     // with `.lnk` pins and keep one row per launch target or normalized AUMID.
@@ -1049,18 +1452,46 @@ pub fn pin_normalized_aumid(pin: &PinnedApp) -> Option<String> {
         .or_else(|| apps_folder_id(&pin.launch_path).map(str::to_ascii_lowercase))
 }
 
+/// Compares pin paths using the same Unicode lowercasing as stored dock keys.
+/// ASCII paths are compared without allocating.
+#[must_use]
+pub fn eq_ignore_unicode_case(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(b);
+    }
+    a.to_lowercase() == b.to_lowercase()
+}
+
 /// True when two pins represent the same app by either normalized `launch_path`
 /// or normalized `aumid` (including `shell:AppsFolder\<aumid>`).
 pub fn pins_share_identity(a: &PinnedApp, b: &PinnedApp) -> bool {
     let a_path = a.launch_path.trim();
     let b_path = b.launch_path.trim();
-    if !a_path.is_empty() && a_path.eq_ignore_ascii_case(b_path) {
+    if !a_path.is_empty() && eq_ignore_unicode_case(a_path, b_path) {
         return true;
     }
     if let (Some(a_id), Some(b_id)) = (pin_normalized_aumid(a), pin_normalized_aumid(b))
         && a_id == b_id
     {
         return true;
+    }
+    // Two shortcuts resolving to the same classic exe are the same app even
+    // when neither carries an AUMID (copies of one .lnk dedupe by target).
+    // Frame-host and Chrome launcher exes are shared by many distinct apps
+    // / profiles, so they never establish identity on their own.
+    if let (Some(a_exe), Some(b_exe)) = (a.target_exe.as_deref(), b.target_exe.as_deref()) {
+        let a_exe = a_exe.trim();
+        let b_exe = b_exe.trim();
+        if !a_exe.is_empty()
+            && eq_ignore_unicode_case(a_exe, b_exe)
+            && !is_frame_host_spec(a_exe)
+            && !is_chrome_launcher(a_exe)
+        {
+            return true;
+        }
     }
     false
 }
@@ -1072,29 +1503,35 @@ pub fn spec_matches_pin(spec: &str, pin: &PinnedApp) -> bool {
     if spec.is_empty() {
         return false;
     }
-    if pin.launch_path.trim().eq_ignore_ascii_case(spec) {
+    if eq_ignore_unicode_case(pin.launch_path.trim(), spec) {
         return true;
     }
-    if let Some(pin_aumid) = pin_normalized_aumid(pin) {
+    let pin_aumid = pin_normalized_aumid(pin);
+    if let Some(pin_aumid) = pin_aumid.as_deref() {
         if let Some(spec_aumid) = apps_folder_id(spec)
-            && spec_aumid.eq_ignore_ascii_case(&pin_aumid)
-        {
-            return true;
-        }
-        if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
-            && !target_exe.is_empty()
-            && !is_frame_host_spec(target_exe)
-            && target_exe.eq_ignore_ascii_case(spec)
-            && !(is_chrome_launcher(target_exe) && pin_aumid != "chrome")
+            && spec_aumid.eq_ignore_ascii_case(pin_aumid)
         {
             return true;
         }
         if spec.to_ascii_lowercase().contains(r"\windowsapps\")
             && resolve_windowsapps_aumid(spec)
-                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(&pin_aumid))
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(pin_aumid))
         {
             return true;
         }
+    }
+    // Classic exe pins often carry no AUMID at all; their spec is the exe
+    // path itself, matched against the resolved target. A known non-chrome
+    // AUMID on a Chrome launcher means a profile shortcut, which a bare
+    // chrome.exe spec must not claim.
+    if let Some(target_exe) = pin.target_exe.as_deref().map(str::trim)
+        && !target_exe.is_empty()
+        && !is_frame_host_spec(target_exe)
+        && eq_ignore_unicode_case(target_exe, spec)
+        && !(is_chrome_launcher(target_exe)
+            && pin_aumid.as_deref().is_some_and(|aumid| aumid != "chrome"))
+    {
+        return true;
     }
     false
 }
@@ -1292,7 +1729,14 @@ fn pin_from_shortcut(name: String, launch_path: &str) -> PinnedApp {
 }
 
 /// Builds a pin from a filesystem item or an AppsFolder target.
+/// Memoized per exact path (see the identity memo section above).
 pub fn pin_from_path(raw_path: &str) -> Option<PinnedApp> {
+    memo_resolve(&PIN_MEMO, &format!("pin:{}", raw_path.trim()), || {
+        pin_from_path_uncached(raw_path)
+    })
+}
+
+fn pin_from_path_uncached(raw_path: &str) -> Option<PinnedApp> {
     if let Some(id) = apps_folder_id(raw_path) {
         return resolve_packaged_app(id).or_else(|| {
             let launch_path = format!("{APPS_FOLDER_PREFIX}{id}");

@@ -27,6 +27,8 @@ pub struct KickChannelStatus {
     pub title: String,
     pub category_name: String,
     pub viewers: u64,
+    /// The channel is live but its viewer count is missing, so `viewers` is no reading.
+    pub viewers_unknown: bool,
     pub followers: Option<u64>,
     /// UTC Unix seconds the current livestream started (`start_time`, else `created_at`);
     /// `None` while offline or when the field is missing or malformed.
@@ -128,12 +130,9 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map_or_else(|| slug.clone(), str::to_owned);
-    // Kick has sent this both as a number and as a numeric string.
-    let followers = obj.get("followers_count").and_then(|value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
-    });
+    let followers = obj
+        .get("followers_count")
+        .and_then(serde_json::Value::as_u64);
 
     let stream = obj
         .get("livestream")
@@ -144,8 +143,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
             true,
             stream
                 .get("viewer_count")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
+                .and_then(serde_json::Value::as_u64),
             stream
                 .get("session_title")
                 .and_then(|value| value.as_str())
@@ -162,7 +160,7 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
                 .unwrap_or_default()
                 .to_owned(),
         ),
-        None => (false, 0, String::new(), String::new()),
+        None => (false, None, String::new(), String::new()),
     };
     let started_at_unix = stream.and_then(|stream| {
         ["start_time", "created_at"]
@@ -177,7 +175,8 @@ pub fn parse_kick_channel_json(body: &str, requested_slug: &str) -> Option<KickC
         is_live,
         title,
         category_name,
-        viewers,
+        viewers: viewers.unwrap_or(0),
+        viewers_unknown: is_live && viewers.is_none(),
         followers,
         started_at_unix,
     })
@@ -252,17 +251,72 @@ fn kick_cache_key(channels: &[String]) -> String {
     channels.join(",")
 }
 
+const KICK_CHANNEL_SHARE_SECS: u64 = 60;
+
+/// Channel states fetched recently, shared between the Kick widget, the Social chip and any
+/// flyout so the same slug is not requested twice within a short window.
+static RECENT_CHANNELS: OnceLock<Mutex<HashMap<String, RecentKickChannel>>> = OnceLock::new();
+
+struct RecentKickChannel {
+    fetched_at: Instant,
+    channel: KickChannelStatus,
+}
+
+fn recent_channels() -> &'static Mutex<HashMap<String, RecentKickChannel>> {
+    RECENT_CHANNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Longest window any consumer may ask for; entries older than this are pruned.
+fn channel_share_window() -> Duration {
+    Duration::from_secs(KICK_POLL_SECS)
+}
+
+/// Publishes freshly fetched channel states for other consumers.
+pub(crate) fn publish_kick_channels(channels: &[KickChannelStatus]) {
+    publish_kick_channels_at(channels, Instant::now());
+}
+
+fn publish_kick_channels_at(channels: &[KickChannelStatus], now: Instant) {
+    let Ok(mut cache) = recent_channels().lock() else {
+        return;
+    };
+    cache.retain(|_, entry| {
+        now.saturating_duration_since(entry.fetched_at) < channel_share_window()
+    });
+    for channel in channels {
+        cache.insert(
+            channel.slug.clone(),
+            RecentKickChannel {
+                fetched_at: now,
+                channel: channel.clone(),
+            },
+        );
+    }
+}
+
+/// Channel state of `slug` when it was fetched no longer than `max_age` ago.
+pub(crate) fn cached_kick_channel(
+    slug: &str,
+    now: Instant,
+    max_age: Duration,
+) -> Option<KickChannelStatus> {
+    let mut cache = recent_channels().lock().ok()?;
+    let entry = cache.get(slug)?;
+    if now.saturating_duration_since(entry.fetched_at) >= max_age {
+        if now.saturating_duration_since(entry.fetched_at) >= channel_share_window() {
+            cache.remove(slug);
+        }
+        return None;
+    }
+    let channel = entry.channel.clone();
+    drop(cache);
+    Some(channel)
+}
+
 fn fetch_kick_channel_http(slug: &str) -> Option<(u32, String, Option<u32>)> {
     let path = format!("/api/v2/channels/{slug}");
     let headers = [("Accept", "application/json")];
-    winhttp_json("GET", KICK_API_HOST, &path, &headers, None)
-}
-
-/// Fetches one channel's public status (blocking; call it off the UI thread).
-pub fn fetch_kick_channel_status(slug: &str) -> Option<KickChannelStatus> {
-    let (status, body, _) = fetch_kick_channel_http(slug)?;
-    (status == 200).then_some(())?;
-    parse_kick_channel_json(&body, slug)
+    super::http::winhttp_auth_json("GET", KICK_API_HOST, &path, &headers, None)
 }
 
 /// Refreshes the Kick cache off the UI thread. Returns immediately (touching no network)
@@ -286,17 +340,13 @@ pub fn refresh_kick_with_notify<N>(
         cache,
         channels,
         force,
-        |name, work| {
-            std::thread::Builder::new()
-                .name(name)
-                .spawn(work)
-                .map(|_| ())
-        },
+        spawn_named,
         fetch_kick_channel_http,
         on_complete,
     );
 }
 
+#[cfg(test)]
 pub(crate) fn refresh_kick_with_spawner<S>(
     cache: &Arc<Mutex<KickCache>>,
     channels: &[String],
@@ -390,9 +440,19 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                     return;
                 }
 
+                if let Some(channel) = cached_kick_channel(
+                    slug,
+                    Instant::now(),
+                    Duration::from_secs(KICK_CHANNEL_SHARE_SECS),
+                ) {
+                    fetched.push(channel);
+                    continue;
+                }
+
                 match fetch_channel(slug) {
                     Some((200, text, _)) => {
                         if let Some(status) = parse_kick_channel_json(&text, slug) {
+                            publish_kick_channels(std::slice::from_ref(&status));
                             fetched.push(status);
                         } else {
                             had_error = true;
@@ -407,6 +467,7 @@ pub(crate) fn refresh_kick_with_spawner_and_fetcher<S, F, N>(
                             title: String::new(),
                             category_name: String::new(),
                             viewers: 0,
+                            viewers_unknown: false,
                             followers: None,
                             started_at_unix: None,
                         });
@@ -586,7 +647,7 @@ mod tests {
 
         let offline_body = serde_json::json!({
             "slug": "elraenn",
-            "followers_count": "1546197",
+            "followers_count": 1_546_197_u64,
             "user": { "username": "Elraenn" },
             "livestream": null
         })
@@ -616,6 +677,19 @@ mod tests {
 
         assert!(parse_kick_channel_json(r#"{"message":"not found"}"#, "elraenn").is_none());
         assert!(parse_kick_channel_json("not json", "elraenn").is_none());
+    }
+
+    #[test]
+    fn a_missing_viewer_count_is_not_read_as_zero() {
+        let read = |stream: serde_json::Value| {
+            let body = serde_json::json!({ "slug": "deniz", "livestream": stream }).to_string();
+            let parsed = parse_kick_channel_json(&body, "deniz").unwrap();
+            (parsed.viewers, parsed.viewers_unknown)
+        };
+        assert_eq!(read(serde_json::json!({ "viewer_count": 0 })), (0, false));
+        assert_eq!(read(serde_json::json!({ "viewer_count": null })), (0, true));
+        assert_eq!(read(serde_json::json!({})), (0, true));
+        assert_eq!(read(serde_json::Value::Null), (0, false));
     }
 
     #[test]
@@ -846,5 +920,44 @@ mod tests {
         assert_eq!(final_snap.channels[0].slug, "newchan");
         assert!(!final_snap.channels[0].is_live);
         assert_eq!(final_snap.channels[0].followers, Some(42_000));
+    }
+
+    #[test]
+    fn fetched_channels_are_shared_with_short_and_long_windows() {
+        let now = Instant::now();
+        let channel = KickChannelStatus {
+            slug: "share-test-slug".to_owned(),
+            display_name: "Share Test".to_owned(),
+            followers: Some(42),
+            ..KickChannelStatus::default()
+        };
+        publish_kick_channels_at(std::slice::from_ref(&channel), now);
+        let short = Duration::from_secs(KICK_CHANNEL_SHARE_SECS);
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now, short),
+            Some(channel.clone())
+        );
+        // The widget's short window has passed but the Social chip's longer one has not.
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now + short, short),
+            None
+        );
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now + short, channel_share_window()),
+            Some(channel)
+        );
+        // Past every window the entry is dropped.
+        assert_eq!(
+            cached_kick_channel(
+                "share-test-slug",
+                now + channel_share_window(),
+                channel_share_window()
+            ),
+            None
+        );
+        assert_eq!(
+            cached_kick_channel("share-test-slug", now, channel_share_window()),
+            None
+        );
     }
 }

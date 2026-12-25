@@ -1,8 +1,26 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::cast_lossless, clippy::map_unwrap_or)]
+use crate::dock::dynamic_island::suspension::{TimedState, discard_suspended_overlays};
 use crate::dock::dynamic_island::*;
+
+fn compact_slide_needed(unified: bool, distance: usize, from: f32, to: f32) -> bool {
+    !unified && distance <= 1 && from != to
+}
+
+fn clear_detail(detail: &mut Option<(Instant, i32)>) -> bool {
+    detail.take().is_some()
+}
+
+#[test]
+fn interrupted_detail_resets_once_and_only_visible_pages_slide() {
+    let mut detail = Some((Instant::now(), 1));
+    assert!(clear_detail(&mut detail));
+    assert!(detail.is_none());
+    assert!(!clear_detail(&mut detail));
+    assert!(!compact_slide_needed(true, 1, 0.0, -320.0));
+    assert!(compact_slide_needed(false, 1, 0.0, -320.0));
+    assert!(compact_slide_needed(false, 0, -15.0, 0.0));
+}
 
 impl DynamicIslandWindow {
     /// `true` while the visible page needs a 1 s refresh.
@@ -28,6 +46,9 @@ impl DynamicIslandWindow {
     }
 
     pub(crate) fn update_fast_tick(&mut self) {
+        if self.suspended {
+            return;
+        }
         self.update_waveform_timer();
         let wanted = self.needs_fast_tick();
         if wanted == self.fast_tick {
@@ -49,14 +70,8 @@ impl DynamicIslandWindow {
             return 0;
         }
         let hz = self.refresh_hz.max(15);
-        let mut fps = self
-            .settings
-            .animation_fps
-            .map(|f| f.clamp(15, hz))
-            .unwrap_or(hz);
-        if self.settings.animation_fps_cap > 0 {
-            fps = fps.min(self.settings.animation_fps_cap as u32);
-        }
+        let capped = crate::dock::target_fps_for_hz(&self.settings, hz);
+        let fps = if capped == 0 { hz } else { capped };
         (1000 / fps.max(15)).max(4)
     }
 
@@ -66,14 +81,17 @@ impl DynamicIslandWindow {
         let offset_y = -(self.hide_progress * self.hide_slide_px()).round();
         self.dcomp.set_root_offset_x((ox * dpi).round());
         self.dcomp.set_root_offset_y((oy * dpi).round() + offset_y);
-        if self.morph_anim.is_none() && self.gulp_start.is_none() {
+        if self.morph_anim.is_none() {
             let scale = 1.0 - 0.14 * self.hide_progress;
             let alpha = (1.0 - self.hide_progress * 1.15).clamp(0.0, 1.0);
-            self.apply_capsule_transform(scale, scale, alpha, true);
+            self.apply_capsule_transform(scale, scale, alpha, Instant::now());
         }
         if let Some(ref glass) = self.spatial_glass {
             glass.set_root_offset(0.0, offset_y);
         }
+        // The accessible children are separate HWNDs and cannot follow the
+        // DirectComposition slide, so they hide while the capsule animates.
+        self.accessible.set_shown(self.hide_progress <= 0.001);
         self.dcomp.commit_if_dirty();
     }
 
@@ -129,10 +147,11 @@ impl DynamicIslandWindow {
         self.current_page = target;
         self.focus_slot = 0;
         self.detail_scroll_offset = 0.0;
-        self.island.page_index = target.min(self.page_ids.len().saturating_sub(1));
+        self.island.page_index = self.current_page;
         self.hovered_chip = None;
         self.hovered_widget_sub = None;
         self.hovered_action = None;
+        self.maximize_keyboard_focus = false;
         self.pressed_action = None;
         self.relayout();
         self.position_window();
@@ -140,7 +159,12 @@ impl DynamicIslandWindow {
         let from_px = rebase_slide_offset(prev_slide_offset, prev_page, prev_vp_px, new_vp_px);
         let target_offset = -(target as f32) * new_vp_px;
         if animate
-            && prev_page.abs_diff(target) <= 1
+            && compact_slide_needed(
+                self.unified_detail_expanded(),
+                prev_page.abs_diff(target),
+                from_px,
+                target_offset,
+            )
             && effective_animations_enabled(
                 self.settings.animations_enabled,
                 self.settings.focus_mode,
@@ -153,8 +177,9 @@ impl DynamicIslandWindow {
                 start: Instant::now(),
             });
             let interval_ms = self.anim_interval_ms();
-            unsafe {
-                SetTimer(self.hwnd as HWND, TIMER_ANIM, interval_ms, None);
+            if unsafe { SetTimer(self.hwnd as HWND, TIMER_ANIM, interval_ms, None) } == 0 {
+                self.slide_anim = None;
+                self.slide_offset_px = target_offset;
             }
         } else {
             self.slide_anim = None;
@@ -232,6 +257,7 @@ impl DynamicIslandWindow {
     pub(crate) fn start_entrance(&mut self) {
         self.entrance_center = 0.5 * self.capsule_width() * self.dpi();
         let animate = self.is_visible
+            && !self.suspended
             && effective_animations_enabled(
                 self.settings.animations_enabled,
                 self.settings.focus_mode,
@@ -243,9 +269,10 @@ impl DynamicIslandWindow {
         }
         self.step_transition();
     }
-    pub(crate) fn step_entrance(&mut self) {
+    pub(crate) fn step_entrance(&mut self, now: Instant) {
         let t = self.entrance.map_or(1.0, |start| {
-            (start.elapsed().as_secs_f32() * 1000.0 / ISLAND_ANIM_MS as f32).clamp(0.0, 1.0)
+            (now.saturating_duration_since(start).as_secs_f32() * 1000.0 / ISLAND_ANIM_MS as f32)
+                .clamp(0.0, 1.0)
         });
         let t = if effective_animations_enabled(
             self.settings.animations_enabled,
@@ -265,6 +292,50 @@ impl DynamicIslandWindow {
         }
     }
 
+    /// Returns the single mutually exclusive view mode of this host window.
+    pub(crate) fn view_mode(&self) -> IslandViewMode {
+        derive_view_mode(
+            self.current_presentation(),
+            self.island.expanded,
+            self.maximized,
+        )
+    }
+
+    /// Toggles the functional Maximized state inside the unified host using the
+    /// core `opentaskbar_ui::motion` spring engine. Entering Maximized expands
+    /// the host first when it is currently Compact.
+    pub(crate) fn set_maximized(&mut self, maximized: bool) {
+        if maximized && matches!(self.view_mode(), IslandViewMode::Minimized) {
+            return;
+        }
+        if maximized && matches!(self.view_mode(), IslandViewMode::Compact) {
+            self.set_expanded(true);
+        }
+        if self.maximized == maximized {
+            return;
+        }
+        self.maximized = maximized;
+        self.detail_scroll_offset = 0.0;
+        let target = if maximized { 1.0 } else { 0.0 };
+        let enabled = effective_animations_enabled(
+            self.settings.animations_enabled,
+            self.settings.focus_mode,
+        );
+        self.maximize_motion.aim(target, enabled);
+        if self.maximize_motion.active {
+            self.maximize_last_tick = Some(Instant::now());
+            self.arm_transition_timer();
+        } else {
+            self.maximize_last_tick = None;
+        }
+        self.detail_key.clear();
+        self.chrome_key.clear();
+        self.relayout();
+        self.position_window();
+        self.render_all();
+        self.update_fast_tick();
+    }
+
     pub(crate) fn set_expanded(&mut self, expanded: bool) {
         if !self.island.set_expanded(expanded) {
             return;
@@ -273,10 +344,15 @@ impl DynamicIslandWindow {
             self.expanded_focus_id = self.current_widget_id().map(str::to_owned);
             self.detail_scroll_offset = 0.0;
         } else {
+            self.maximized = false;
+            self.maximize_motion.jump(0.0);
+            self.maximize_last_tick = None;
+            clear_detail(&mut self.detail_transition);
             self.close_clock_notes_drawer();
             self.restore_expanded_focus();
         }
         self.hovered_action = None;
+        self.maximize_keyboard_focus = false;
         self.pressed_action = None;
         if let Some(tooltip) = self.chip_tooltip.as_mut() {
             tooltip.hide();
@@ -289,6 +365,7 @@ impl DynamicIslandWindow {
         self.render_all();
         self.start_morph_animation(expanded);
         self.update_fast_tick();
+        self.retune_visibility_timer();
         self.start_entrance();
     }
 
@@ -302,7 +379,7 @@ impl DynamicIslandWindow {
         {
             self.current_page = page;
             self.focus_slot = slot;
-            self.island.page_index = page.min(self.page_ids.len().saturating_sub(1));
+            self.island.page_index = self.current_page;
         }
     }
 
@@ -365,47 +442,97 @@ impl DynamicIslandWindow {
                 .as_millis()
                 .clamp(1, u32::MAX as u128) as u32
         });
-        for id in [
-            TIMER_WIDGETS,
-            TIMER_ANIM,
-            TIMER_HIDE_ANIM,
-            TIMER_TRANSITION,
-            TIMER_GULP,
-            TIMER_WAVEFORM,
-            TIMER_ATMOSPHERE,
-            TIMER_HOVER_EXPAND,
-            TIMER_AUTO_CLOSE,
-            TIMER_OVERLAY,
-        ] {
+        self.settle_timed_state();
+    }
+
+    /// Stops the timer-driven work and brings it to its resting state: no timer flag claims
+    /// a live timer and no animation is left half applied.
+    fn settle_timed_state(&mut self) {
+        for id in PAUSABLE_TIMERS {
             unsafe {
                 KillTimer(self.hwnd as HWND, id);
             }
         }
-        self.fast_tick = false;
-        self.waveform_timer = false;
-        self.atmosphere_timer = false;
         self.atmosphere.reset_clock();
-        self.hide_last_tick = None;
-        if let Some(slide) = self.slide_anim.take() {
-            self.slide_offset_px = slide.to_px;
+        self.maximize_motion
+            .jump(if self.maximized { 1.0 } else { 0.0 });
+        self.maximize_last_tick = None;
+        let reset_capsule = TimedState {
+            fast_tick: &mut self.fast_tick,
+            waveform_timer: &mut self.waveform_timer,
+            atmosphere_timer: &mut self.atmosphere_timer,
+            hide_last_tick: &mut self.hide_last_tick,
+            slide_anim: &mut self.slide_anim,
+            slide_offset_px: &mut self.slide_offset_px,
+            entrance: &mut self.entrance,
+            detail_transition: &mut self.detail_transition,
+            morph_anim: &mut self.morph_anim,
         }
-        if self.gulp_start.take().is_some() {
-            self.chrome_node.set_transform(1.0, 1.0, 0.0, 0.0);
-            if self.presentation == Presentation::Full {
-                self.viewport_node.set_transform(1.0, 1.0, 0.0, 0.0);
-            }
-            if let Some(n) = &self.overlay_node {
-                n.set_transform(1.0, 1.0, 0.0, 0.0);
-            }
-        }
-        self.entrance = None;
-        if self.morph_anim.take().is_some() {
-            self.apply_capsule_transform(1.0, 1.0, 1.0, true);
+        .settle();
+        if reset_capsule {
+            self.apply_capsule_transform(1.0, 1.0, 1.0, Instant::now());
         }
         self.step_transition();
     }
+    /// Session locked or display off: stops every island timer and the services that ride
+    /// the visibility tick.
+    pub(crate) fn suspend(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.pause_modal_timers();
+        self.suspended = true;
+        unsafe {
+            KillTimer(self.hwnd as HWND, TIMER_VISIBILITY);
+        }
+        if let Some(services) = self.services.as_mut() {
+            services.hud.reset();
+            services.notifications.suspend();
+            services.last_poll = None;
+        }
+    }
+
+    /// Re-arms the island and refreshes it at once.
+    pub(crate) fn resume(&mut self) {
+        if !self.suspended {
+            return;
+        }
+        self.suspended = false;
+        // Messages handled while suspended may have armed timers that the guard then
+        // killed, leaving their flags set or an animation on its first frame.
+        self.settle_timed_state();
+        if let Some(services) = self.services.as_mut() {
+            services.notifications.resume();
+        }
+        // Ended here rather than through the overlay timer, which a pointer resting on the
+        // pill would extend. A reminder that stays queued starts on the next tick.
+        self.overlay_deadline = None;
+        self.paused_overlay_ms = None;
+        let now_unix = crate::widgets::telemetry::now_unix_sec().map(i64::unsigned_abs);
+        if discard_suspended_overlays(&mut self.active_overlay, &mut self.overlay_queue, now_unix) {
+            self.overlay_layout = None;
+            self.hovered_overlay_btn = None;
+            self.pressed_overlay_btn = None;
+            self.on_geometry_changed();
+        }
+        unsafe {
+            SetTimer(
+                self.hwnd as HWND,
+                TIMER_VISIBILITY,
+                self.visibility_interval_ms,
+                None,
+            );
+        }
+        self.modal_paused = true;
+        // With a flyout still open the timers come back when it closes.
+        if self.flyout_open || is_modal_flyout_active() {
+            return;
+        }
+        self.resume_modal_timers();
+    }
+
     pub(crate) fn resume_modal_timers(&mut self) {
-        if !self.modal_paused {
+        if !self.modal_paused || self.suspended {
             return;
         }
         self.modal_paused = false;
@@ -433,7 +560,54 @@ impl DynamicIslandWindow {
         self.render_all();
         self.refresh_visibility();
     }
+    /// `TIMER_VISIBILITY` cadence for the island's current state.
+    pub(crate) fn desired_visibility_interval_ms(&self) -> u32 {
+        visibility_tick_interval_ms(
+            self.settings.dynamic_island_auto_hide
+                || self.settings.dynamic_island_follow_mouse()
+                || self.idle_mode == DynamicIslandIdleMode::Closed
+                || (self.idle_mode == DynamicIslandIdleMode::Minimal
+                    && self.closed_display == DynamicIslandClosedDisplay::Hidden),
+            self.pointer_inside
+                || self.pointer_down
+                || self.is_dragging
+                || self.island.expanded
+                || self.active_overlay.is_some()
+                || self.flyout_open
+                || self.modal_paused
+                || is_modal_flyout_active(),
+            self.hide_last_tick.is_some()
+                || self.slide_anim.is_some()
+                || self.morph_anim.is_some()
+                || self.entrance.is_some()
+                || self.detail_transition.is_some()
+                || self.maximize_motion.active,
+        )
+    }
+
+    /// Re-arms `TIMER_VISIBILITY` when the cadence its state needs changed, so an
+    /// idle island drops to the slow cadence and a pointer, overlay or animation
+    /// wakes it back up without waiting for the next tick.
+    pub(crate) fn retune_visibility_timer(&mut self) {
+        let wanted = self.desired_visibility_interval_ms();
+        if wanted == self.visibility_interval_ms {
+            return;
+        }
+        self.visibility_interval_ms = wanted;
+        if self.suspended {
+            return;
+        }
+        unsafe {
+            SetTimer(self.hwnd as HWND, TIMER_VISIBILITY, wanted, None);
+        }
+    }
+
     pub(crate) fn refresh_visibility(&mut self) {
+        self.refresh_visibility_now();
+        self.retune_visibility_timer();
+    }
+
+    fn refresh_visibility_now(&mut self) {
         if self.settings.dynamic_island_follow_mouse()
             && self
                 .settings
@@ -480,10 +654,16 @@ impl DynamicIslandWindow {
             }
         }
 
-        let fg_probe = win32::try_get_foreground_application_window();
-        let fg_on_display = match fg_probe {
-            ForegroundProbe::Window(hwnd) => win32::is_window_on_monitor(hwnd, self.monitor.handle),
-            ForegroundProbe::DesktopOrEmpty | ForegroundProbe::OwnProcess => false,
+        // Only DesktopOnly uses foreground state. The other modes can skip the
+        // window, process and DWM queries on each visibility tick.
+        let desktop_visible = matches!(
+            self.settings.dynamic_island_visibility,
+            opentaskbar_core::settings::DynamicIslandVisibilityMode::DesktopOnly
+        ) && match win32::try_get_foreground_application_window() {
+            ForegroundProbe::Window(hwnd) => {
+                !win32::is_window_on_monitor(hwnd, self.monitor.handle)
+            }
+            ForegroundProbe::DesktopOrEmpty | ForegroundProbe::OwnProcess => true,
         };
         // Both opt-ins suppress the island while a full-screen app owns the display.
         let suppress_fullscreen = self.settings.dynamic_island_hide_in_fullscreen
@@ -504,7 +684,7 @@ impl DynamicIslandWindow {
                     let in_x = pt.x >= rect.left - pad_x && pt.x <= rect.right + pad_x;
                     let top_trigger = rect.top + (6.0 * dpi).round().max(4.0) as i32;
                     let keep_bottom = rect.bottom + (8.0 * dpi).round() as i32;
-                    in_x && pt.y >= rect.top
+                    in_x && pt.y >= self.monitor.top
                         && if self.is_visible {
                             pt.y <= keep_bottom
                         } else {
@@ -544,7 +724,7 @@ impl DynamicIslandWindow {
             && auto_hide_allows
             && policy::should_show(
                 self.settings.dynamic_island_visibility,
-                !fg_on_display,
+                desktop_visible,
                 suppress_fullscreen,
                 fullscreen,
             );
@@ -606,37 +786,66 @@ impl DynamicIslandWindow {
             }
             let interval_ms = self.anim_interval_ms();
             unsafe {
-                SetTimer(self.hwnd as HWND, TIMER_HIDE_ANIM, interval_ms, None);
+                if SetTimer(self.hwnd as HWND, TIMER_HIDE_ANIM, interval_ms, None) == 0 {
+                    self.hide_progress = target;
+                    self.step_hide_animation();
+                }
             }
         }
     }
 
-    /// Toggles `WS_EX_TRANSPARENT` on this island's HWND without altering Z-order,
-    /// allowing pointer events to pass through to cross-process screen-capture
-    /// overlays (such as Snipping Tool / `Win+Shift+S`) while keeping the island
-    /// visible in the screenshot.
-    pub(crate) fn set_input_passthrough(&mut self, passthrough: bool) {
-        if self.input_passthrough == passthrough {
+    /// Toggles pointer hit testing independently of the island's visibility and Z-order.
+    pub(crate) fn set_input_passthrough(&mut self, temporary: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOSIZE, SetLayeredWindowAttributes,
+            WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+
+        let hwnd = self.hwnd as HWND;
+        // SAFETY: `hwnd` is the island's live window on its owning UI thread.
+        let previous = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if previous == 0 {
             return;
         }
-        self.input_passthrough = passthrough;
-        if passthrough && self.pointer_inside {
-            self.handle_mouse_leave();
-        }
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOSIZE, WS_EX_TRANSPARENT,
+        let click_through = self.settings.dynamic_island_click_through;
+        let passthrough = temporary || click_through;
+        // Cross-process mouse hit testing needs both styles on the visible HWND.
+        let input_style = if click_through {
+            WS_EX_LAYERED | WS_EX_TRANSPARENT
+        } else if passthrough {
+            WS_EX_TRANSPARENT
+        } else {
+            0
         };
-        let hwnd = self.hwnd as HWND;
-        // SAFETY: `self.hwnd` is this island's live window on the owning UI thread.
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let next = if passthrough {
-                ex | WS_EX_TRANSPARENT
-            } else {
-                ex & !WS_EX_TRANSPARENT
-            };
-            if next != ex {
-                set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize);
+        let next = (previous & !(WS_EX_LAYERED | WS_EX_TRANSPARENT)) | input_style;
+        if previous == next && self.input_passthrough == passthrough {
+            return;
+        }
+
+        // Settings reload can arrive through the dock, outside this island's window procedure.
+        let _wnd_guard = super::super::geometry::IslandWndProcGuard::try_enter();
+        if previous != next {
+            if set_window_long_ptr(hwnd, GWL_EXSTYLE, next as isize) == 0 {
+                return;
+            }
+            let became_layered = previous & WS_EX_LAYERED == 0 && next & WS_EX_LAYERED != 0;
+            // Initialize the native layer at full alpha so DirectComposition owns the appearance.
+            // SAFETY: the owned HWND now has WS_EX_LAYERED and accepts layered attributes.
+            if became_layered && unsafe { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) } == 0
+            {
+                let error = std::io::Error::last_os_error();
+                // An uninitialized layered window would stop displaying the island.
+                set_window_long_ptr(hwnd, GWL_EXSTYLE, previous as isize);
+                static LOG_LAYER_FAILURE: std::sync::Once = std::sync::Once::new();
+                LOG_LAYER_FAILURE.call_once(|| {
+                    opentaskbar_core::log::warn(format!(
+                        "Dynamic Island: cannot enable layered mouse click-through: {error}"
+                    ));
+                });
+                return;
+            }
+            // SAFETY: flush style changes on the owned HWND without repositioning it.
+            unsafe {
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -646,6 +855,25 @@ impl DynamicIslandWindow {
                     0,
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 );
+            }
+        }
+
+        let entered_passthrough = passthrough && !self.input_passthrough;
+        self.input_passthrough = passthrough;
+        if entered_passthrough {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+
+            // The guard can suppress the synchronous WM_CAPTURECHANGED.
+            self.touch.cancel();
+            self.handle_capture_changed();
+            // SAFETY: only release capture held by this island on the owning UI thread.
+            unsafe {
+                if GetCapture() == hwnd {
+                    ReleaseCapture();
+                }
+            }
+            if self.pointer_inside {
+                self.handle_mouse_leave();
             }
         }
     }

@@ -34,7 +34,7 @@ mod model;
 mod state;
 mod workers;
 
-pub(crate) use discovery::find_search_windows;
+pub(crate) use discovery::active_search_window;
 pub use discovery::{exe_is_start_host, find_search_window, find_start_window, is_valid_hwnd};
 pub use geometry::{
     canvas_local_x, compute_control_center_target, compute_flyout_target, compute_search_target,
@@ -49,11 +49,12 @@ pub use model::{Anchor, CORE_WINDOW_CLASS, EscDelivery, FlyoutKind, START_MENU_E
 pub use state::{anchor_pending, is_anchored, is_enabled, mark_closed, mark_opened, set_enabled};
 #[cfg(test)]
 pub(crate) use workers::{
-    SearchStability, consistent_edge, fast_canvas_eligible, search_monitor_action,
+    SearchStability, configured_edge, consistent_edge, fast_canvas_eligible, search_monitor_action,
     search_rect_is_panel,
 };
 pub use workers::{
     apply_cached_search_window, apply_cached_start_canvas, reposition_flyout, reposition_start,
+    set_configured_edge,
 };
 
 // Test-only aliases: the relocated unit module uses `use super::*` and must see

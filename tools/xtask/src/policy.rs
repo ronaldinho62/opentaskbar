@@ -6,26 +6,6 @@ use std::path::{Path, PathBuf};
 
 use crate::repo_root;
 
-fn is_unit_test_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"))
-}
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") && !is_unit_test_file(&path) {
-            out.push(path);
-        }
-    }
-}
-
 fn has_plain_println(line: &str) -> bool {
     let mut offset = 0;
     while let Some(index) = line[offset..].find("println!(") {
@@ -47,7 +27,7 @@ fn read(root: &Path, relative: &str) -> Result<String, Vec<String>> {
 /// Every ISO code in the catalogue must have a bundled flag file and an embedded asset entry.
 fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>> {
     let catalogue = read(root, "crates/opentaskbar-platform/src/country_city.rs")?;
-    let assets = read(root, "crates/opentaskbar-app/src/design/fonts.rs")?;
+    let assets = read(root, "crates/opentaskbar-design/src/fonts.rs")?;
     let mut count = 0usize;
     for line in catalogue.lines() {
         let line = line.trim();
@@ -81,24 +61,8 @@ fn check_flags(root: &Path, errors: &mut Vec<String>) -> Result<(), Vec<String>>
 
 /// Production code logs through `opentaskbar_core::log`; `println!` is only valid
 /// for cargo directives in build scripts. Paths come from the shared `paths` contract.
-fn check_source_rules(root: &Path, errors: &mut Vec<String>) {
-    let mut files = Vec::new();
-    for crate_name in [
-        "opentaskbar-core",
-        "opentaskbar-shell",
-        "opentaskbar-platform",
-        "opentaskbar-widgets",
-        "opentaskbar-app",
-    ] {
-        rust_files(
-            &root.join("crates").join(crate_name).join("src"),
-            &mut files,
-        );
-    }
-    for file in files {
-        let Ok(text) = fs::read_to_string(&file) else {
-            continue;
-        };
+fn check_source_rules(sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
+    for (file, text) in sources {
         let display = file.display();
         if file.file_name().is_some_and(|name| name == "build.rs") {
             continue;
@@ -144,6 +108,106 @@ fn check_source_rules(root: &Path, errors: &mut Vec<String>) {
             }
         }
     }
+}
+
+/// Settings controls use theme roles and shared typography. Standard controls
+/// should come from PlainUI; application-specific wrappers keep their own names.
+fn check_settings_design(root: &Path, errors: &mut Vec<String>) {
+    let settings = root.join("crates/opentaskbar-settings/src");
+    let mut files = Vec::new();
+    crate::sources::rust_files(&settings, &mut files, errors);
+    for file in files {
+        let source = match fs::read_to_string(&file) {
+            Ok(source) => source,
+            Err(error) => {
+                errors.push(format!("Cannot read {}: {error}", file.display()));
+                continue;
+            }
+        };
+        for (index, line) in source.lines().enumerate() {
+            if let Some(name) = plainui_control_definition(line) {
+                errors.push(format!(
+                    "{}:{}: use PlainUI's `{name}` or name the application-specific control for its purpose",
+                    file.display(),
+                    index + 1
+                ));
+            }
+            if (file.starts_with(settings.join("components"))
+                || file.starts_with(settings.join("group_editor")))
+                && has_literal_ui_color(line)
+            {
+                errors.push(format!(
+                    "{}:{}: use a theme role for UI colours",
+                    file.display(),
+                    index + 1
+                ));
+            }
+            if file.starts_with(settings.join("group_editor")) && has_literal_type_size(line) {
+                errors.push(format!(
+                    "{}:{}: use a typography role for Group Editor text sizes",
+                    file.display(),
+                    index + 1
+                ));
+            }
+        }
+    }
+}
+
+/// Detect local declarations that shadow the names of existing PlainUI controls.
+/// The rule deliberately leaves aliases, wrappers and domain-specific names alone.
+fn plainui_control_definition(line: &str) -> Option<&str> {
+    const CONTROLS: &[&str] = &[
+        "Accordion",
+        "Alert",
+        "Button",
+        "Checkbox",
+        "Combobox",
+        "Dialog",
+        "DropdownMenu",
+        "EmptyState",
+        "IconButton",
+        "LoadingOverlay",
+        "Popover",
+        "ProgressBar",
+        "ScrollArea",
+        "Select",
+        "Separator",
+        "SettingRow",
+        "Slider",
+        "Switch",
+        "Tabs",
+        "Tooltip",
+    ];
+    let mut declaration = line.trim_start();
+    if let Some(rest) = declaration.strip_prefix("pub(") {
+        declaration = rest.split_once(')')?.1.trim_start();
+    } else if let Some(rest) = declaration.strip_prefix("pub ") {
+        declaration = rest.trim_start();
+    }
+    let name = declaration
+        .strip_prefix("struct ")?
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        .next()?;
+    CONTROLS.contains(&name).then_some(name)
+}
+
+fn has_literal_ui_color(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//") && (line.contains("rgba(0x") || line.contains("rgb(0x"))
+}
+
+fn has_literal_type_size(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//")
+        && [".text_size(px(", ".font_size(", ".line_height(px("]
+            .iter()
+            .any(|call| {
+                line.split_once(call).is_some_and(|(_, value)| {
+                    value
+                        .trim_start()
+                        .starts_with(|ch: char| ch.is_ascii_digit())
+                })
+            })
 }
 
 /// Shell-interception primitives that Microsoft Store builds must not contain.
@@ -199,8 +263,8 @@ fn check_store_tray_isolation(root: &Path, errors: &mut Vec<String>) -> Result<(
 /// never *whether* it exists.
 const PARITY_LIFECYCLE_GATED_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-shell/build.rs",
@@ -224,8 +288,8 @@ const PARITY_PENDING_APPROVAL_FILES: &[&str] = &[
 /// update UI that mirrors the channel.
 const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/lib.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/ui/settings/model/actions.rs",
     "crates/opentaskbar-app/src/ui/settings/model/state.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
@@ -242,8 +306,8 @@ const PARITY_RUNTIME_DETECTION_FILES: &[&str] = &[
 /// the same lifecycle/pending sets above; everything else fails closed.
 const PARITY_CFG_FEATURE_FILES: &[&str] = &[
     "crates/opentaskbar-app/build.rs",
-    "crates/opentaskbar-app/src/platform/update.rs",
-    "crates/opentaskbar-app/src/platform/uri_protocol.rs",
+    "crates/opentaskbar-platform/src/update.rs",
+    "crates/opentaskbar-platform/src/uri_protocol.rs",
     "crates/opentaskbar-app/src/uninstall_cleanup.rs",
     "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
     "crates/opentaskbar-shell/build.rs",
@@ -252,27 +316,11 @@ const PARITY_CFG_FEATURE_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/dock/run.rs",
 ];
 
-fn production_rust_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    for crate_name in [
-        "opentaskbar-core",
-        "opentaskbar-shell",
-        "opentaskbar-platform",
-        "opentaskbar-widgets",
-        "opentaskbar-app",
-    ] {
-        rust_files(
-            &root.join("crates").join(crate_name).join("src"),
-            &mut files,
-        );
-    }
-    files.retain(|path| {
-        !path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .contains("/tests/")
-    });
-    files
+fn is_production_source(path: &Path) -> bool {
+    !path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .contains("/tests/")
 }
 
 fn relative_slash(root: &Path, path: &Path) -> String {
@@ -289,8 +337,13 @@ fn relative_slash(root: &Path, path: &Path) -> String {
 /// the baseline deliberately in the same change).
 const PARITY_BASELINE_LIFECYCLE: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/build.rs", 3),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
-    ("crates/opentaskbar-app/src/platform/update.rs", 23),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
+    // The updater transport module is compiled only for the direct distribution
+    // channel. Store builds retain their existing update-watcher exclusion.
+    // 32 (was 33): the signed-manifest work made `MAX_PAYLOAD_BYTES` shared with
+    // the manifest size bound, so its `not(feature = "store")` gate was removed.
+    // No updater transport code became reachable in Store builds.
+    ("crates/opentaskbar-platform/src/update.rs", 32),
     (
         "crates/opentaskbar-app/src/ui/settings/pages/preferences.rs",
         1,
@@ -308,8 +361,8 @@ const PARITY_BASELINE_PENDING: &[(&str, usize)] = &[
 ];
 const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     ("crates/opentaskbar-app/src/lib.rs", 1),
-    ("crates/opentaskbar-app/src/platform/update.rs", 2),
-    ("crates/opentaskbar-app/src/platform/uri_protocol.rs", 4),
+    ("crates/opentaskbar-platform/src/update.rs", 2),
+    ("crates/opentaskbar-platform/src/uri_protocol.rs", 4),
     ("crates/opentaskbar-app/src/ui/settings/model/actions.rs", 1),
     // URI registration sync on save: the HKCU Url *mechanism* is unpackaged-only,
     // while the preference itself applies in both channels (packaged installs
@@ -322,7 +375,9 @@ const PARITY_BASELINE_RUNTIME: &[(&str, usize)] = &[
     // Second site: the URI-registration search row is catalogued only on the
     // channel that renders it (unpackaged), matching the preferences toggle.
     ("crates/opentaskbar-app/src/ui/settings_search.rs", 2),
-    ("crates/opentaskbar-platform/src/app_identity.rs", 6),
+    // The diagnostics package reports the install channel through the same
+    // package identity (one deliberate added site).
+    ("crates/opentaskbar-platform/src/app_identity.rs", 7),
     (
         "crates/opentaskbar-platform/src/notification_listener.rs",
         1,
@@ -342,7 +397,11 @@ fn baseline_count(baseline: &[(&str, usize)], relative: &str) -> usize {
 /// new sites inside already-allowlisted files (baseline counts above).
 /// Existing lifecycle gates and tracked PENDING_APPROVAL blockers are
 /// reported in the summary, never treated as approved.
-fn check_feature_parity(root: &Path, errors: &mut Vec<String>) -> (usize, usize) {
+fn check_feature_parity(
+    root: &Path,
+    sources: &[(PathBuf, String)],
+    errors: &mut Vec<String>,
+) -> (usize, usize) {
     let mut lifecycle = 0usize;
     let mut pending = 0usize;
     let mut per_file_lifecycle: std::collections::HashMap<String, usize> =
@@ -351,11 +410,11 @@ fn check_feature_parity(root: &Path, errors: &mut Vec<String>) -> (usize, usize)
         std::collections::HashMap::new();
     let mut per_file_runtime: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
-    for file in production_rust_files(root) {
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let relative = relative_slash(root, &file);
+    for (file, text) in sources
+        .iter()
+        .filter(|(file, _)| is_production_source(file))
+    {
+        let relative = relative_slash(root, file);
         for (index, line) in text.lines().enumerate() {
             let trimmed = line.trim();
             if trimmed.starts_with("//") {
@@ -437,16 +496,16 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-app/src/dock/layout/geometry.rs",
     "crates/opentaskbar-app/src/dock/run.rs",
     "crates/opentaskbar-app/src/dock/tray.rs",
-    "crates/opentaskbar-app/src/platform/launcher_compat.rs",
     "crates/opentaskbar-app/src/platform/win32.rs",
     "crates/opentaskbar-app/src/ui/settings/window_chrome.rs",
     "crates/opentaskbar-platform/src/core_audio.rs",
+    "crates/opentaskbar-platform/src/diagnostics/collect.rs",
     "crates/opentaskbar-platform/src/explorer_tray.rs",
     "crates/opentaskbar-platform/src/live_tray.rs",
     "crates/opentaskbar-platform/src/live_tray/spy.rs",
+    "crates/opentaskbar-platform/src/monitors.rs",
     "crates/opentaskbar-platform/src/taskbar_overlay.rs",
     "crates/opentaskbar-platform/src/tray_host.rs",
-    "crates/opentaskbar-platform/src/tray_icon_host.rs",
     "crates/opentaskbar-platform/src/win32_ex.rs",
     "crates/opentaskbar-platform/src/win32_helpers.rs",
     "crates/opentaskbar-shell/src/appbar.rs",
@@ -454,6 +513,7 @@ const UNDOCUMENTED_API_INVENTORY_FILES: &[&str] = &[
     "crates/opentaskbar-shell/src/native_tray.rs",
     "crates/opentaskbar-shell/src/session.rs",
     "crates/opentaskbar-shell/src/taskbar.rs",
+    "crates/opentaskbar-ui/src/launcher_compat.rs",
 ];
 
 const UNDOCUMENTED_MARKERS: &[&str] = &[
@@ -468,7 +528,7 @@ const UNDOCUMENTED_MARKERS: &[&str] = &[
 /// updater and elevated-helper isolation, literal external-process spawns,
 /// privacy-policy coverage, and license artifacts. Passing this gate says
 /// nothing about feature parity (and vice versa).
-fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
+fn check_store_compliance(root: &Path, sources: &[(PathBuf, String)], errors: &mut Vec<String>) {
     // Manifest capability/extension inventory.
     let manifest_path = root.join("packaging/msix/AppxManifest.Rust.xml");
     match std::fs::read_to_string(&manifest_path) {
@@ -577,11 +637,11 @@ fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
     }
 
     // Undocumented-API and elevated-helper inventories.
-    for file in production_rust_files(root) {
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let relative = relative_slash(root, &file);
+    for (file, text) in sources
+        .iter()
+        .filter(|(file, _)| is_production_source(file))
+    {
+        let relative = relative_slash(root, file);
         let mentions_undocumented = UNDOCUMENTED_MARKERS.iter().any(|m| text.contains(m));
         if mentions_undocumented && !UNDOCUMENTED_API_INVENTORY_FILES.contains(&relative.as_str()) {
             errors.push(format!(
@@ -613,11 +673,11 @@ fn check_store_compliance(root: &Path, errors: &mut Vec<String>) {
                     "crates/opentaskbar-widgets/src/telemetry/git_status.rs",
                     "git"
                 ) | (
-                    "crates/opentaskbar-app/src/widgets/shutdown_timer.rs",
+                    "crates/opentaskbar-widgets-ui/src/shutdown_timer.rs",
                     "shutdown.exe"
                 ) | (
-                    "crates/opentaskbar-app/src/widgets/releases_widget.rs"
-                        | "crates/opentaskbar-app/src/widgets/kick_loot/host.rs",
+                    "crates/opentaskbar-widgets-ui/src/releases_widget.rs"
+                        | "crates/opentaskbar-widgets-ui/src/kick_loot/host.rs",
                     "powershell.exe"
                 )
             );
@@ -698,19 +758,108 @@ pub fn run_readiness() -> Result<String, Vec<String>> {
 pub fn run() -> Result<String, Vec<String>> {
     let root = repo_root();
     let mut errors = Vec::new();
+    let sources = crate::sources::policy_sources(&root, &mut errors);
+    run_with_sources(&sources, errors)
+}
+
+pub(crate) fn run_with_sources(
+    sources: &[(PathBuf, String)],
+    mut errors: Vec<String>,
+) -> Result<String, Vec<String>> {
+    let root = repo_root();
     check_flags(&root, &mut errors)?;
-    check_source_rules(&root, &mut errors);
+    check_source_rules(sources, &mut errors);
+    check_settings_design(&root, &mut errors);
     check_store_tray_isolation(&root, &mut errors)?;
-    let (lifecycle_gates, pending_approval_gates) = check_feature_parity(&root, &mut errors);
-    check_store_compliance(&root, &mut errors);
+    let (lifecycle_gates, pending_approval_gates) =
+        check_feature_parity(&root, sources, &mut errors);
+    check_store_compliance(&root, sources, &mut errors);
+    crate::notice::check(&root, &mut errors);
     if errors.is_empty() {
         Ok(format!(
-            "Policy gate OK: flag assets, logging, path contract and Store tray isolation; \
+            "Policy gate OK: flag assets, logging, path contract, Settings design and Store tray isolation; \
              feature parity gate OK ({lifecycle_gates} lifecycle-differentiated gates, \
              {pending_approval_gates} PENDING_APPROVAL blockers tracked, none approved); \
-             store compliance gate OK (manifest, licenses, privacy, inventories)"
+             store compliance gate OK (manifest, licenses, privacy, inventories); \
+             NOTICE matches Cargo.lock"
         ))
     } else {
         Err(errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_color_rule_distinguishes_theme_roles_and_comments() {
+        assert!(has_literal_ui_color(".bg(rgba(0x1234_56ff))"));
+        assert!(has_literal_ui_color(".text_color(rgb(0x123456))"));
+        assert!(!has_literal_ui_color(".bg(rgba(theme.surface))"));
+        assert!(!has_literal_ui_color("// Example: rgba(0x123456ff)"));
+    }
+
+    #[test]
+    fn group_editor_type_rule_distinguishes_roles_and_glyph_metrics() {
+        assert!(has_literal_type_size(".text_size(px(13.0))"));
+        assert!(has_literal_type_size(".font_size(14.0)"));
+        assert!(has_literal_type_size(".line_height(px(16.0))"));
+        assert!(!has_literal_type_size(
+            ".text_size(px(fonts::scaled_role_size(TypeRole::Control)))"
+        ));
+        assert!(!has_literal_type_size(".line_height(px(size))"));
+        assert!(!has_literal_type_size("// .font_size(14.0)"));
+    }
+
+    #[test]
+    fn plainui_control_rule_detects_local_standard_controls() {
+        assert_eq!(
+            plainui_control_definition("pub(crate) struct Button<T> {"),
+            Some("Button")
+        );
+        assert_eq!(
+            plainui_control_definition("  struct Slider {"),
+            Some("Slider")
+        );
+        assert_eq!(
+            plainui_control_definition("pub(in crate::pages) struct Tooltip;"),
+            Some("Tooltip")
+        );
+        assert_eq!(plainui_control_definition("struct ButtonColors {"), None);
+        assert_eq!(
+            plainui_control_definition("use plainui::components::Button;"),
+            None
+        );
+        assert_eq!(plainui_control_definition("// struct Button {"), None);
+    }
+
+    #[test]
+    fn captured_sources_are_checked_and_test_directories_are_excluded_from_parity() {
+        let root = Path::new("repository");
+        let sources = vec![
+            (
+                root.join("crates/opentaskbar-core/src/lib.rs"),
+                "println!(\"unexpected\");\n#[cfg(feature = \"store\")]".to_owned(),
+            ),
+            (
+                root.join("crates/opentaskbar-core/src/tests/example.rs"),
+                "#[cfg(feature = \"store\")]".to_owned(),
+            ),
+        ];
+        let mut errors = Vec::new();
+        check_source_rules(&sources, &mut errors);
+        check_feature_parity(root, &sources, &mut errors);
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("use opentaskbar_core::log"))
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("new `store` cfg divergence"))
+        );
     }
 }

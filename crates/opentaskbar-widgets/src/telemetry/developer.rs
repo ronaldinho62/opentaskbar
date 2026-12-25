@@ -91,7 +91,9 @@ pub fn valid_developer_secret(key: &str) -> bool {
 }
 
 pub const HEATMAP_DOCK_DAYS: usize = 30;
-pub const HEATMAP_FLYOUT_DAYS: usize = 112; // 7 rows x 16 cols
+pub const HEATMAP_FLYOUT_DAYS: usize = 140; // 7 rows x 20 cols
+/// Days behind the expanded island card: 28 weeks fill its full inner width.
+pub const HEATMAP_ISLAND_DAYS: usize = 196; // 7 rows x 28 cols
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeveloperData {
@@ -133,8 +135,14 @@ pub enum DeveloperData {
         streak: u64,
         /// 30 recent days (oldest to newest), intensity level 0..=4 for the 3x10 dock grid.
         dock_cells: [u8; HEATMAP_DOCK_DAYS],
-        /// 112 recent days (oldest to newest, 7 rows x 16 cols), intensity level 0..=4.
+        /// 140 recent days (oldest to newest, 7 rows x 20 cols), intensity level 0..=4.
         flyout_cells: Vec<u8>,
+        /// Contributions summed over the days shown in `flyout_cells`.
+        flyout_total: u64,
+        /// 196 recent days (oldest to newest, 7 rows x 28 cols) for the expanded island card.
+        island_cells: Vec<u8>,
+        /// Days since the Unix epoch of `island_cells[0]`.
+        island_start_day: i64,
     },
     GitHubOverview {
         login: String,
@@ -283,12 +291,12 @@ const ACTIVITY_QUERY: &str = r"query($from: DateTime!, $to: DateTime!) {
   }
 }";
 
-/// Contribution window fetched per refresh: the 112-day heatmap plus a
+/// Contribution window fetched per refresh: the 196-day heatmap plus a
 /// streak buffer. `totalContributions` still covers the requested range
 /// only, so the year total comes from `ACTIVITY_TOTAL_QUERY` instead of
 /// asking GitHub to build a full year of calendar data every refresh
 /// (that full-year collection is what took ~20 s per poll).
-const ACTIVITY_WINDOW_DAYS: i64 = HEATMAP_FLYOUT_DAYS as i64 + 62;
+const ACTIVITY_WINDOW_DAYS: i64 = HEATMAP_ISLAND_DAYS as i64 + 62;
 
 /// Owned (owner, repo) pair for the repo-scoped queries, from the
 /// normalized `owner/repo` setting. `None` when unconfigured/invalid.
@@ -790,12 +798,12 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         })
         .count() as u64;
 
-    let window_start = current_day - (HEATMAP_FLYOUT_DAYS as i64 - 1);
-    let mut raw_counts = Vec::with_capacity(HEATMAP_FLYOUT_DAYS);
-    let mut explicit_levels = Vec::with_capacity(HEATMAP_FLYOUT_DAYS);
+    let island_start_day = current_day - (HEATMAP_ISLAND_DAYS as i64 - 1);
+    let mut raw_counts = Vec::with_capacity(HEATMAP_ISLAND_DAYS);
+    let mut explicit_levels = Vec::with_capacity(HEATMAP_ISLAND_DAYS);
     let mut any_explicit = false;
-    for offset in 0..HEATMAP_FLYOUT_DAYS as i64 {
-        let day_num = window_start + offset;
+    for offset in 0..HEATMAP_ISLAND_DAYS as i64 {
+        let day_num = island_start_day + offset;
         let (count, level) = days.get(&day_num).copied().unwrap_or((0, None));
         raw_counts.push(count);
         if level.is_some() {
@@ -804,7 +812,7 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         explicit_levels.push(level);
     }
     let quantized = quantize_heatmap_levels(&raw_counts);
-    let flyout_cells: Vec<u8> = if any_explicit {
+    let island_cells: Vec<u8> = if any_explicit {
         explicit_levels
             .into_iter()
             .zip(quantized)
@@ -813,6 +821,7 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
     } else {
         quantized
     };
+    let flyout_cells = island_cells[HEATMAP_ISLAND_DAYS - HEATMAP_FLYOUT_DAYS..].to_vec();
     let dock_cells = slice_dock_cells(&flyout_cells);
 
     Ok(DeveloperData::GitHubActivity {
@@ -824,6 +833,9 @@ fn activity(data: &Value, current_day: i64) -> Result<DeveloperData> {
         streak,
         dock_cells,
         flyout_cells,
+        flyout_total: sum_last(HEATMAP_FLYOUT_DAYS as i64),
+        island_cells,
+        island_start_day,
     })
 }
 
@@ -951,16 +963,70 @@ impl StarsAccumulator {
     }
 }
 
-fn fetch_github_stars(client: &Client<'_>, repository: &str, now: i64) -> Result<DeveloperData> {
-    let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
-    let data = client.graphql(
-        GITHUB,
-        STARS_REPO_QUERY,
-        json!({ "owner": owner, "name": name }),
-    )?;
+fn fetch_github_stars(
+    client: &Client<'_>,
+    repositories: &[String],
+    now: i64,
+) -> Result<DeveloperData> {
+    if repositories.is_empty() {
+        return Err(Error::Unconfigured);
+    }
     let mut acc = StarsAccumulator::default();
-    acc.add_repo(&data, now)?;
+    for repository in repositories {
+        let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
+        let data = client.graphql(
+            GITHUB,
+            STARS_REPO_QUERY,
+            json!({ "owner": owner, "name": name }),
+        )?;
+        acc.add_repo(&data, now)?;
+    }
     Ok(acc.finish(now))
+}
+
+fn fetch_github_pr_issues(client: &Client<'_>, repositories: &[String]) -> Result<DeveloperData> {
+    if repositories.is_empty() {
+        return Err(Error::Unconfigured);
+    }
+    let mut login = None;
+    let mut open_prs = 0_u64;
+    let mut open_issues = 0_u64;
+    let mut prs = Vec::new();
+    let mut issues = Vec::new();
+    for repository in repositories {
+        let (owner, name) = repository_parts(repository).ok_or(Error::NotFound)?;
+        let data = client.graphql(
+            GITHUB,
+            GITHUB_PR_ISSUES_QUERY,
+            json!({ "owner": owner, "name": name }),
+        )?;
+        let DeveloperData::GitHubNotifications {
+            login: current_login,
+            open_prs: current_open_prs,
+            open_issues: current_open_issues,
+            prs: current_prs,
+            issues: current_issues,
+        } = github_pr_issues(&data)?
+        else {
+            return Err(Error::InvalidResponse);
+        };
+        login.get_or_insert(current_login);
+        open_prs = open_prs.saturating_add(current_open_prs);
+        open_issues = open_issues.saturating_add(current_open_issues);
+        prs.extend(current_prs);
+        issues.extend(current_issues);
+    }
+    prs.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    issues.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+    prs.truncate(8);
+    issues.truncate(8);
+    Ok(DeveloperData::GitHubNotifications {
+        login: login.ok_or(Error::Unconfigured)?,
+        open_prs,
+        open_issues,
+        prs,
+        issues,
+    })
 }
 
 fn parse_submission_calendar(value: &Value) -> BTreeMap<i64, u64> {
@@ -1109,6 +1175,22 @@ fn github_cli_token() -> Option<String> {
     token
 }
 
+/// Last-modified time of any saved GitHub token secret file (`dev_github_token` or
+/// the legacy repository activity token), without spawning the GitHub CLI.
+#[must_use]
+pub fn github_saved_secret_stamp() -> Option<SystemTime> {
+    let primary = DeveloperWidget::GitHubActivity
+        .secret_key()
+        .and_then(super::secret_file_path)
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok());
+    primary.or_else(|| {
+        super::secret_file_path(super::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+    })
+}
+
 /// True when a recent `gh auth token` probe inside [`GH_CLI_TTL`] already confirmed no CLI
 /// login is available, so the UI thread can skip spawning a background refresh until TTL expiry.
 #[must_use]
@@ -1120,18 +1202,20 @@ pub fn github_cli_probe_is_fresh_miss() -> bool {
     })
 }
 
-/// True when the GitHub widgets authenticate through the GitHub CLI instead of a saved PAT.
-pub fn github_cli_connected() -> bool {
-    github_cli_token_cached().is_some() && !super::has_dpapi_secret("dev_github_token")
-}
-
 /// Credential for one provider group: a saved secret always wins, then the GitHub CLI
 /// fallback for the three GitHub widgets. `None` means the group needs configuration.
 pub fn resolve_developer_credential(widget: DeveloperWidget) -> Option<DeveloperCredential> {
     // LeetCode needs no credential; every other group has a secret key.
     widget.secret_key()?;
-    let saved = widget.secret_key().and_then(super::read_dpapi_secret);
     let github = widget.group() == DeveloperWidget::GitHubNotifications;
+    let saved = widget
+        .secret_key()
+        .and_then(super::read_dpapi_secret)
+        .or_else(|| {
+            github
+                .then(|| super::read_dpapi_secret(super::LEGACY_GITHUB_ACTIVITY_TOKEN_SECRET))
+                .flatten()
+        });
     pick_developer_credential(saved, || github.then(github_cli_token).flatten())
 }
 
@@ -1154,18 +1238,12 @@ fn pick_developer_credential(
         })
 }
 
-/// True when the group can authenticate without user input, so the dock keeps polling
-/// GitHub widgets that rely on the GitHub CLI.
-pub fn developer_configured(widget: DeveloperWidget) -> bool {
-    resolve_developer_credential(widget).is_some()
-}
-
 /// Fetches one provider group, respecting a provider-wide cooldown after any rate-limited
 /// response. The caller can cancel between HTTPS requests.
 pub fn fetch_developer_group(
     widgets: &[DeveloperWidget],
     account: &str,
-    repository: &str,
+    repositories: &[String],
     active: &dyn Fn() -> bool,
 ) -> Vec<(DeveloperWidget, Result<DeveloperData>)> {
     use DeveloperWidget as Widget;
@@ -1207,16 +1285,7 @@ pub fn fetch_developer_group(
                 Widget::Resend => fetch_resend(&client, now),
                 Widget::Linear => fetch_linear(&client),
                 Widget::Supabase => fetch_supabase(&client, account),
-                Widget::GitHubNotifications => match repository_parts(repository) {
-                    Some((owner, name)) => client
-                        .graphql(
-                            GITHUB,
-                            GITHUB_PR_ISSUES_QUERY,
-                            json!({ "owner": owner, "name": name }),
-                        )
-                        .and_then(|data| github_pr_issues(&data)),
-                    None => Err(Error::Unconfigured),
-                },
+                Widget::GitHubNotifications => fetch_github_pr_issues(&client, repositories),
                 Widget::GitHubActivity => match client.graphql(
                     GITHUB,
                     ACTIVITY_QUERY,
@@ -1249,7 +1318,7 @@ pub fn fetch_developer_group(
                     }
                     }
                 },
-                Widget::GitHubOverview => fetch_github_stars(&client, repository, now),
+                Widget::GitHubOverview => fetch_github_stars(&client, repositories, now),
                 Widget::LeetCode => client
                     .graphql(
                         "leetcode.com",

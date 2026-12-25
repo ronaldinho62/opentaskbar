@@ -18,8 +18,7 @@ pub mod external_command;
 pub mod hotkey;
 pub mod i18n;
 pub mod json;
-#[cfg(windows)]
-pub mod launch_trace;
+pub mod l10n_format;
 pub mod local_widget_data;
 pub mod log;
 pub mod paths;
@@ -28,12 +27,18 @@ pub mod settings;
 #[cfg(windows)]
 pub mod single_instance;
 pub mod text;
+pub mod threads;
 
 pub use settings::{
     AppTheme, AutoHideMode, ClockDateFormat, ClockDateLayout, ClockDateStyle, DockEdge,
     DockPosition, DockSettings, DockSize, DynamicIslandVisibilityMode, SurfaceBackground,
     WidgetDensityMode,
 };
+
+/// Convert a provider's consumed quota into the remaining presentation ratio.
+pub fn remaining_quota_ratio(used: f32) -> f32 {
+    (1.0 - used).clamp(0.0, 1.0)
+}
 
 /// Null-terminated UTF-16 buffer for Win32 / WinHTTP APIs.
 pub fn wide(text: &str) -> Vec<u16> {

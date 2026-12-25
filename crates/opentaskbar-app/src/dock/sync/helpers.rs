@@ -9,6 +9,8 @@ impl DockState {
         let (pill_cross_start, pill_cross_end) = axis.cross_span(pill);
         let pill_cross_center = (pill_cross_start + pill_cross_end) * 0.5;
         let edge = effective_edge(&self.settings);
+        let (tray_rem_scale, tray_rem_opacity) =
+            self.edit.tray_removal_pose().unwrap_or((1.0, 1.0));
         // Never walk past the pinned list: a reload that removed a pin should
         // already have rebuilt (pruned) the visuals, but clamp defensively so a
         // stale count can never panic here; excess visuals are hidden below.
@@ -20,13 +22,25 @@ impl DockState {
             let Some(path) = self.active_tray_pins.get(index) else {
                 break;
             };
-            let live_key = tray::live_pin_surface_key(path);
+            // Cache the live surface key on the pin itself: building it here was
+            // one `String` per pin per frame, and pins change far less often.
+            {
+                let visual = &mut self.tray_pin_visuals[index];
+                if visual.source != *path {
+                    visual.source.clear();
+                    visual.source.push_str(path);
+                    tray::live_pin_surface_key_into(path, &mut visual.live_key);
+                }
+            }
+            let live_key = self.tray_pin_visuals[index].live_key.as_str();
             let loaded = self
                 .icon_surfaces
-                .get(&live_key)
+                .get(live_key)
                 .or_else(|| self.icon_surfaces.get(path));
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
+            let tray_icon_px =
+                loaded.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.tray_pin_visuals[index].source != *path
                 || self.tray_pin_visuals[index].has_icon != has_icon
                 || self.tray_pin_visuals[index].bound_surface_gen != surface_gen
@@ -64,8 +78,10 @@ impl DockState {
                 self.tray_pin_visuals[index].label.clone_from(label);
             }
             let visual = &self.tray_pin_visuals[index];
-            let pin_rect =
-                tray_pin_rect_for_axis(axis, tray, cell, widget_gap(&self.settings), count, index);
+            let pin_rect = axis.phys_rect(
+                axis.main_span(pill),
+                tray_pin_rect_for_axis(axis, tray, cell, self.widget_gap(), count, index),
+            );
             let (main_start, main_end) = axis.main_span(pin_rect);
             let main_center = (main_start + main_end) * 0.5;
             let cross_center = if axis == layout::DockAxis::Vertical {
@@ -89,7 +105,9 @@ impl DockState {
                 main_center - bg_main_size * 0.5,
                 cross_center - bg_cross_size * 0.5 + cross_shift,
             );
-            if pressed || self.hovered_tray_pin == Some(index) {
+            if tray_rem_opacity < 1.0 {
+                visual.bg.hide();
+            } else if pressed || self.hovered_tray_pin == Some(index) {
                 visual.bg.set_content(Some(if pressed {
                     &self.shell_bg_press
                 } else {
@@ -106,15 +124,19 @@ impl DockState {
             } else {
                 visual.bg.hide();
             }
-            let dim = base * 0.64 * visual.hover_scale * visual.press_scale;
-            let scale = dim * dpi / icon_cache::ICON_PX as f32;
+            let dim = base * 0.64 * visual.hover_scale * visual.press_scale * tray_rem_scale;
+            let scale = dim * dpi / tray_icon_px;
             let (icon_x, icon_y) = axis.point(
                 main_center - dim * 0.5,
                 cross_center - dim * 0.5 + cross_shift,
             );
-            visual
-                .icon
-                .set_transform(scale, scale, icon_x * dpi, icon_y * dpi);
+            visual.icon.set_rect_and_opacity(
+                scale,
+                scale,
+                icon_x * dpi,
+                icon_y * dpi,
+                tray_rem_opacity,
+            );
         }
         for visual in self.tray_pin_visuals.iter().skip(count) {
             visual.bg.hide();
@@ -128,9 +150,13 @@ impl DockState {
         &mut self,
         rects: &[DipRect],
         pill: DipRect,
+        pill_h: f32,
         icon_size: f32,
     ) {
         let dpi = self.dpi;
+        if !self.stack_visuals.is_empty() {
+            self.ensure_folder_fallback_surface();
+        }
         let edge = effective_edge(&self.settings);
         let axis = layout::axis_for_edge(edge);
         let (cross_start, cross_end) = axis.cross_span(pill);
@@ -138,24 +164,29 @@ impl DockState {
         let base = self.size_profile().cell;
         let (_, icon_base_bottom, _) =
             app_icon_vertical_metrics(pill.1, pill.3 - pill.1, icon_size);
-        let icon_px = icon_cache::ICON_PX as f32;
         let glyph_scale = if self.icon_bubble.is_some() {
             BUBBLE_GLYPH_SCALE
         } else {
             1.0
         };
         for (index, &rect) in rects.iter().enumerate().take(self.stack_visuals.len()) {
-            let path = self.stack_visuals[index].path.clone();
-            let loaded = self.icon_surfaces.get(&path);
+            let path = self.stack_visuals[index].path.as_str();
+            let loaded = self.icon_surfaces.get(path);
             let has_icon = loaded.is_some();
             let surface_gen = loaded.map_or(0, |entry| entry.generation);
+            let stack_icon_px =
+                loaded.map_or(icon_cache::ICON_PX as f32, |entry| entry.surface_px as f32);
             if self.stack_visuals[index].bound_source != path
                 || self.stack_visuals[index].bound_has_icon != has_icon
                 || self.stack_visuals[index].bound_surface_gen != surface_gen
             {
+                let path = path.to_owned();
                 let label = self.stack_visuals[index].label.clone();
                 // Only a real extracted icon may carry a halo; the native
                 // folder fallback is pictorial and always binds bare.
+                if !self.icon_surfaces.contains_key(&path) {
+                    let _ = self.folder_fallback_surface();
+                }
                 let (mut surface, backdrop) = match self.icon_surfaces.get(&path) {
                     Some(entry) => (Some(entry.surface.clone()), entry.backdrop.clone()),
                     None => (self.folder_fallback_surf.clone(), None),
@@ -180,19 +211,28 @@ impl DockState {
             let scale = self.stack_visuals[index].scale;
             let press_scale = self.stack_visuals[index].press_scale;
             let lift = if fisheye_on {
-                self.stack_lift(scale)
+                self.slot_lift(scale, pill.1, pill_h)
             } else {
                 0.0
             };
             let visual = &self.stack_visuals[index];
+            let (rem_scale, rem_opacity) = self
+                .edit
+                .stack_removal_pose(&visual.path)
+                .unwrap_or((1.0, 1.0));
             let (main_start, main_end) = axis.main_span(rect);
-            let main_start = main_start + visual.slide_x;
-            let main_end = main_end + visual.slide_x;
+            let (main_start, main_end) = axis.phys_main_span(
+                axis.main_span(pill),
+                main_start + visual.slide_x,
+                main_end + visual.slide_x,
+            );
             let main_center = (main_start + main_end) * 0.5;
             let (bg_x, bg_y) = axis.point(main_center - base * 0.5, cross_center - base * 0.5);
             let box_x_px = (bg_x * dpi).round();
             let box_y_px = (bg_y * dpi).round();
-            if pressed && !fisheye_on {
+            if rem_opacity < 1.0 {
+                visual.bg.hide();
+            } else if pressed && !fisheye_on {
                 visual.bg.set_content(Some(&self.shell_bg_press));
                 visual.bg.set_transform(1.0, 1.0, box_x_px, box_y_px);
             } else if hovered && !fisheye_on {
@@ -201,7 +241,7 @@ impl DockState {
             } else {
                 visual.bg.hide();
             }
-            let dim = icon_size * scale.max(1.0) * press_scale;
+            let dim = icon_size * scale.max(1.0) * press_scale * rem_scale;
             let press_dip = (1.0 - press_scale) * 14.0;
             let lift_away = layout::bounce_direction(edge) * lift;
             let cross_icon_center = if axis == layout::DockAxis::Vertical {
@@ -214,11 +254,12 @@ impl DockState {
                 main_icon_center - dim * glyph_scale * 0.5,
                 cross_icon_center - dim * glyph_scale * 0.5,
             );
-            visual.icon.set_transform(
-                dim * glyph_scale * dpi / icon_px,
-                dim * glyph_scale * dpi / icon_px,
+            visual.icon.set_rect_and_opacity(
+                dim * glyph_scale * dpi / stack_icon_px,
+                dim * glyph_scale * dpi / stack_icon_px,
                 icon_x * dpi,
                 icon_y * dpi,
+                rem_opacity,
             );
         }
         for visual in self.stack_visuals.iter().skip(rects.len()) {
@@ -250,10 +291,15 @@ impl DockState {
             .iter()
             .find(|hover| hover.key == RECYCLE_BIN_EFFECT_KEY)
             .and_then(|hover| hover.pose(&animations.mouseover, now));
-        let pose = [click, hover]
+        let mut pose = [click, hover]
             .into_iter()
             .flatten()
             .fold(IconPose::REST, IconPose::combine);
+        if let Some((rem_scale, rem_opacity)) = self.edit.recycle_bin_removal_pose() {
+            pose.scale_x *= rem_scale;
+            pose.scale_y *= rem_scale;
+            pose.opacity *= rem_opacity;
+        }
 
         let dim = profile.icon * self.bin_hover_scale * self.bin_press_scale;
         let (width, height) = (dim * pose.scale_x, dim * pose.scale_y);
@@ -266,6 +312,8 @@ impl DockState {
         let lift = self.icon_lift(
             self.bin_hover_scale,
             profile_max_scale_with_animations(&self.settings, &self.icon_animations),
+            pill.1,
+            pill_h,
         );
         let press_dip = (1.0 - self.bin_press_scale) * 14.0;
         let (x, y) = if axis == layout::DockAxis::Vertical {
@@ -279,7 +327,7 @@ impl DockState {
             axis.point(main_center - width * 0.5, cross_center - height * 0.5)
         } else {
             let (_, icon_base_bottom, _) = app_icon_vertical_metrics(pill.1, pill_h, profile.icon);
-            let main_start = cell.0;
+            let main_start = axis.phys_x_from_width(axis.main_span(pill), cell.0, profile.cell);
             (
                 main_start + (profile.cell - width) * 0.5 + main_bounce,
                 icon_base_bottom - lift + cross_bounce + press_dip + dim * pose.sink - height,
@@ -294,7 +342,8 @@ impl DockState {
         let center_px = ((x + width * 0.5) * dpi, (y + height * 0.5) * dpi);
         let glyph_scale = if let Some(bubble) = &self.icon_bubble {
             let bubble_scale = (width / profile.icon).max(0.01);
-            let drawn = (icon_container_size_dips(&self.settings) * dpi).ceil() * bubble_scale;
+            let drawn =
+                (icon_container_size_dips_with(self.size_profile()) * dpi).ceil() * bubble_scale;
             self.bin_bg.set_content(Some(bubble));
             self.bin_bg.set_rect_and_opacity(
                 bubble_scale,
@@ -323,6 +372,8 @@ impl DockState {
             };
             if let Some(surface) = surface {
                 let (cell_main_start, cell_main_end) = axis.main_span(cell);
+                let (cell_main_start, cell_main_end) =
+                    axis.phys_main_span(axis.main_span(pill), cell_main_start, cell_main_end);
                 let (cell_cross_start, cell_cross_end) = axis.cross_span(cell);
                 let centre = axis.point(
                     (cell_main_start + cell_main_end) * 0.5,

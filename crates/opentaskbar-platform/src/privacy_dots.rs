@@ -9,11 +9,9 @@
 //! [`PrivacyProbe::poll`] makes zero registry calls while disabled and rescans at most every
 //! 5 s on one lazily spawned single-flight worker thread, so the UI thread never blocks on
 //! registry I/O; every opened `HKEY` is closed by an RAII guard. No notifications.
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::case_sensitive_file_extension_comparisons,
     clippy::redundant_closure_for_method_calls
@@ -21,9 +19,11 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+
+use opentaskbar_core::threads::WorkerSlot;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HWND};
 use windows_sys::Win32::System::Registry::{
@@ -141,26 +141,52 @@ impl Drop for Job {
     }
 }
 
+enum ScanCommand {
+    Run(Job),
+    Shutdown,
+}
+
+/// Lazily started scanner worker; the slot keeps its join handle so teardown
+/// can stop and join it instead of leaving it parked for the process.
+static WORKER: OnceLock<Option<WorkerSlot<ScanCommand>>> = OnceLock::new();
+
+fn worker() -> Option<&'static WorkerSlot<ScanCommand>> {
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = sync_channel::<ScanCommand>(1);
+            let join = std::thread::Builder::new()
+                .name("privacy-scan".to_owned())
+                .stack_size(SCANNER_STACK_BYTES)
+                .spawn(move || {
+                    while let Ok(command) = rx.recv() {
+                        match command {
+                            ScanCommand::Run(job) => job.run(scan_consent_store),
+                            ScanCommand::Shutdown => break,
+                        }
+                    }
+                })
+                .ok()?;
+            Some(WorkerSlot::new(tx, join))
+        })
+        .as_ref()
+}
+
 /// Queues `job` on the lazily spawned scanner thread (blocked in `recv` between scans).
 fn enqueue(job: Job) {
-    static WORKER: OnceLock<Option<SyncSender<Job>>> = OnceLock::new();
-    let worker = WORKER.get_or_init(|| {
-        let (tx, rx) = sync_channel::<Job>(1);
-        std::thread::Builder::new()
-            .name("privacy-scan".to_owned())
-            .stack_size(SCANNER_STACK_BYTES)
-            .spawn(move || {
-                while let Ok(job) = rx.recv() {
-                    job.run(scan_consent_store);
-                }
-            })
-            .ok()
-            .map(|_| tx)
-    });
     // On failure the returned job is dropped, which frees the in-flight slot.
-    if let Some(tx) = worker {
-        let _ = tx.try_send(job);
+    if let Some(worker) = worker() {
+        let _ = worker.sender().try_send(ScanCommand::Run(job));
     }
+}
+
+/// Stops and joins the scanner worker within `timeout`. Idempotent and a
+/// no-op when it never started; a worker that does not exit in time is
+/// detached instead of delaying shutdown.
+pub fn shutdown_privacy_worker(timeout: Duration) -> bool {
+    WORKER
+        .get()
+        .and_then(Option::as_ref)
+        .is_none_or(|worker| worker.shutdown(ScanCommand::Shutdown, timeout))
 }
 
 #[derive(Debug, Default)]
@@ -363,7 +389,6 @@ pub fn launch_windows_snipping() -> bool {
 }
 
 fn shell_open(target: &str, parameters: Option<&str>) -> bool {
-    opentaskbar_core::launch_trace::record("privacy_dots::shell_open", target);
     let verb = wide("open");
     let file = wide(target);
     let params = parameters.map(wide);

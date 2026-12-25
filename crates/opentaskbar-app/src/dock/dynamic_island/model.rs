@@ -1,8 +1,12 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::undocumented_unsafe_blocks)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::struct_excessive_bools)]
 use crate::dock::dynamic_island::*;
+
+pub(crate) const CLOCK_NOTE_MAX_CHARS: usize = 120;
+pub use opentaskbar_platform::monitors::{
+    resolve_dynamic_island_displays, resolve_effective_dynamic_island_displays,
+    resolve_island_target_monitor,
+};
 
 pub struct DynamicIslandManager {
     pub(crate) windows: HashMap<String, Box<DynamicIslandWindow>>,
@@ -11,6 +15,8 @@ pub struct DynamicIslandManager {
     /// Island that owns the shared services (HUD / notifications / privacy) and
     /// shows the transient overlays: the primary monitor's island, else the first one.
     pub(crate) owner_key: Option<String>,
+    /// Session locked or display off; also applies to islands created meanwhile.
+    pub(crate) suspended: bool,
 }
 
 /// Resolves the user's chosen main display using the same rules as the dock.
@@ -23,115 +29,9 @@ fn main_dock_monitor<'a>(
         .and_then(|idx| monitors.get(idx))
 }
 
-/// Resolves which monitors host a Dynamic Island (and their assigned widgets) in
-/// per-monitor mode, respecting global `dynamic_island_enable`, automatic placements
-/// and fallback first, then applying explicit per-display overrides independently.
-///
-/// Shared by both `DynamicIslandManager::apply` and the Settings Displays preview so
-/// runtime and UI always agree.
-pub fn resolve_dynamic_island_displays(
-    monitors: &[MonitorInfo],
-    settings: &DockSettings,
-    selected_widgets: &[String],
-) -> Vec<(MonitorInfo, Vec<String>)> {
-    if !settings.dynamic_island_enable || monitors.is_empty() {
-        return Vec::new();
-    }
-
-    // Pass 1: resolve the automatic baseline before applying per-display overrides,
-    // so enabling or disabling one display never alters fallback behavior on others.
-    let per_monitor_widgets: Vec<Vec<String>> = monitors
-        .iter()
-        .map(|mon| {
-            policy::widgets_for_display(
-                selected_widgets,
-                &settings.dynamic_island_placements,
-                mon.settings_id(),
-            )
-        })
-        .collect();
-    let any_assigned = per_monitor_widgets.iter().any(|ids| !ids.is_empty());
-    let main_idx = super::super::monitors::main_dock_monitor_index(monitors, settings);
-
-    // Pass 2: combine automatic eligibility with explicit per-display overrides.
-    let mut resolved = Vec::new();
-    for (idx, (mon, assigned)) in monitors.iter().zip(per_monitor_widgets).enumerate() {
-        let auto_active = if any_assigned {
-            !assigned.is_empty()
-        } else if settings.show_on_all_monitors {
-            true
-        } else {
-            main_idx == Some(idx)
-        };
-        let effective = match settings.dynamic_island_display_override(mon.settings_id()) {
-            Some(explicit) => explicit,
-            None => auto_active,
-        };
-        if effective {
-            resolved.push((mon.clone(), assigned));
-        }
-    }
-
-    resolved
-}
-
-/// Resolves the final target monitor for an island entry while guarding against legacy
-/// custom-position redirects onto explicitly disabled displays or onto a display that
-/// already hosts another island (which would create duplicate islands).
-pub fn resolve_island_target_monitor(
-    key: &str,
-    default_mon: MonitorInfo,
-    monitors: &[MonitorInfo],
-    settings: &DockSettings,
-    claimed_devices: &std::collections::HashSet<String>,
-) -> MonitorInfo {
-    if let Some((device, _, _)) = settings.dynamic_island_custom_position(key)
-        && let Some(saved) = monitors
-            .iter()
-            .find(|m| super::super::monitors::monitor_matches_target(m, &device))
-    {
-        let same_monitor =
-            super::super::monitors::monitor_matches_target(saved, default_mon.settings_id());
-        if same_monitor {
-            return saved.clone();
-        }
-        let saved_key = saved.settings_id().to_ascii_lowercase();
-        let saved_disabled = settings.dynamic_island_display_override(saved.settings_id())
-            == Some(false)
-            && !settings.dynamic_island_follow_mouse();
-        if !saved_disabled && !claimed_devices.contains(&saved_key) {
-            return saved.clone();
-        }
-    }
-    default_mon
-}
-
-/// Resolves the final `(manager_key, target_monitor, assigned_widgets)` set for
-/// per-monitor Dynamic Island mode, including legacy custom-position redirects guarded
-/// against disabled displays and duplicates. Shared by `DynamicIslandManager::apply`
-/// and the Settings Displays snapshot so UI and runtime always agree.
-pub fn resolve_effective_dynamic_island_displays(
-    monitors: &[MonitorInfo],
-    settings: &DockSettings,
-    selected_widgets: &[String],
-) -> Vec<(String, MonitorInfo, Vec<String>)> {
-    let base = resolve_dynamic_island_displays(monitors, settings, selected_widgets);
-    let mut claimed: std::collections::HashSet<String> = base
-        .iter()
-        .map(|(mon, _)| mon.settings_id().to_ascii_lowercase())
-        .collect();
-    let mut resolved = Vec::with_capacity(base.len());
-    for (default_mon, widget_ids) in base {
-        let key = default_mon.settings_id().to_ascii_lowercase();
-        let target = resolve_island_target_monitor(&key, default_mon, monitors, settings, &claimed);
-        claimed.insert(target.settings_id().to_ascii_lowercase());
-        resolved.push((key, target, widget_ids));
-    }
-    resolved
-}
-
 /// Returns whether Dynamic Island is effectively active on `device_name` given the
 /// current connected monitor snapshot and settings (ignoring follow-mouse relocation).
+#[allow(dead_code)]
 pub fn is_dynamic_island_active_on_monitor(
     monitors: &[MonitorInfo],
     settings: &DockSettings,
@@ -144,7 +44,7 @@ pub fn is_dynamic_island_active_on_monitor(
     let show_focus_widgets = settings.dynamic_island_show_focus_widgets();
     let selected: Vec<String> = widgets::active_widgets(settings)
         .into_iter()
-        .map(|w| w.id.to_owned())
+        .map(|w| w.id.to_string())
         .filter(|id| !focus_filter || (show_focus_widgets && is_focus_mode_widget(id)))
         .collect();
     resolve_effective_dynamic_island_displays(monitors, settings, &selected)
@@ -162,6 +62,19 @@ impl DynamicIslandManager {
             reload_msg,
             runtime,
             owner_key: None,
+            suspended: false,
+        }
+    }
+
+    /// Stops or restarts every island with the dock's session-lock / display-off state.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.suspended = suspended;
+        for win in self.windows.values_mut() {
+            if suspended {
+                win.suspend();
+            } else {
+                win.resume();
+            }
         }
     }
 
@@ -176,7 +89,7 @@ impl DynamicIslandManager {
         let show_focus_widgets = settings.dynamic_island_show_focus_widgets();
         let selected: Vec<String> = widgets::active_widgets(settings)
             .into_iter()
-            .map(|w| w.id.to_owned())
+            .map(|w| w.id.to_string())
             .filter(|id| !focus_filter || (show_focus_widgets && is_focus_mode_widget(id)))
             .collect();
 
@@ -265,6 +178,9 @@ impl DynamicIslandManager {
         let preferred_owner =
             main_dock_monitor(monitors, settings).map(|m| m.settings_id().to_ascii_lowercase());
         self.assign_owner(preferred_owner.as_deref());
+        if self.suspended {
+            self.set_suspended(true);
+        }
     }
 
     /// Keeps exactly one island holding the shared services (moved, not duplicated).
@@ -374,9 +290,9 @@ impl DynamicIslandManager {
                 let title = if ev.lead_minutes == 0 {
                     name
                 } else {
-                    loc::t_fmt(
-                        "PrayerReminderTitleLead",
-                        &[&name, &ev.lead_minutes.to_string()],
+                    loc::t(
+                        loc::Key::PrayerReminderTitleLead
+                            .args(&[&name, &ev.lead_minutes.to_string()]),
                     )
                 };
                 let time = crate::widgets::telemetry::format_prayer_time(
@@ -388,7 +304,7 @@ impl DynamicIslandManager {
                 self.push_notification(IslandNotification {
                     prayer_reminder: true,
                     id: (1u64 << 63) | ev.event_utc_sec.unsigned_abs(),
-                    app_name: loc::t("WidgetPrayer"),
+                    app_name: loc::t(loc::Key::WidgetPrayer).to_owned(),
                     title,
                     body,
                     timestamp_unix: start.unsigned_abs(),
@@ -440,6 +356,45 @@ pub enum Presentation {
     Overlay,
 }
 
+/// Mutually exclusive view mode of the unified Dynamic Island widget host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandViewMode {
+    Minimized,
+    Compact,
+    Expanded,
+    Maximized,
+}
+
+/// Derives the single mutually exclusive [`IslandViewMode`] from the window's
+/// presentation and expansion flags. `maximized` can never take effect unless
+/// the host is in `Presentation::Full` and expanded.
+#[must_use]
+pub const fn derive_view_mode(
+    presentation: Presentation,
+    expanded: bool,
+    maximized: bool,
+) -> IslandViewMode {
+    match presentation {
+        Presentation::Minimal => IslandViewMode::Minimized,
+        Presentation::Overlay => {
+            if expanded {
+                IslandViewMode::Expanded
+            } else {
+                IslandViewMode::Compact
+            }
+        }
+        Presentation::Full => {
+            if !expanded {
+                IslandViewMode::Compact
+            } else if maximized {
+                IslandViewMode::Maximized
+            } else {
+                IslandViewMode::Expanded
+            }
+        }
+    }
+}
+
 impl Drop for DynamicIslandManager {
     fn drop(&mut self) {
         self.destroy_all();
@@ -452,6 +407,25 @@ pub struct SlideAnim {
     pub(crate) start: Instant,
 }
 
+/// Reusable buffers for the island render pass.
+///
+/// `render_all` runs at pointer-move and 120/400 ms timer frequency, so the
+/// page rects and the candidate surface keys are derived into these buffers and
+/// only their contents are compared: a steady-state render allocates nothing.
+#[derive(Default)]
+pub struct IslandRenderScratch {
+    /// Chip rects of one page while pages are grouped.
+    pub(crate) page_rects: Vec<(usize, DipRect)>,
+    /// Divider midpoints of the strip chrome.
+    pub(crate) dividers: Vec<f32>,
+    /// Candidate chrome surface key.
+    pub(crate) chrome_key: String,
+    /// Candidate page surface key.
+    pub(crate) page_key: String,
+    /// Candidate detail surface key.
+    pub(crate) detail_key: String,
+}
+
 pub struct DynamicIslandWindow {
     pub(crate) hwnd: usize,
     pub(crate) monitor: MonitorInfo,
@@ -462,6 +436,8 @@ pub struct DynamicIslandWindow {
     /// instead of overwritten (same contract as the dock's baseline).
     pub(crate) settings_baseline: DockSettings,
     pub(crate) is_dark: bool,
+    /// Windows contrast colours, refreshed when system colours change.
+    pub(crate) system_colors: Option<(Rgb, Rgb)>,
     pub(crate) reload_msg: u32,
     pub(crate) runtime: SharedRuntime,
     pub(crate) dcomp: DcompEngine,
@@ -473,9 +449,16 @@ pub struct DynamicIslandWindow {
     pub(crate) wave_color: Option<Rgb>,
     pub(crate) wave_rect: Option<DipRect>,
     pub(crate) modal_paused: bool,
+    /// Session locked or display off: no island timer runs until the dock resumes it.
+    pub(crate) suspended: bool,
+    /// Current cadence of `TIMER_VISIBILITY`; re-armed by `retune_visibility_timer`
+    /// whenever the island's pointer/activity state changes what the tick must notice.
+    pub(crate) visibility_interval_ms: u32,
     pub(crate) overlay_deadline: Option<Instant>,
     pub(crate) paused_overlay_ms: Option<u32>,
     pub(crate) chrome_node: VisualNode,
+    /// Long-lived texture behind `chrome_node`, reused across resize frames.
+    pub(crate) chrome_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// GPU-composited organic mesh gradient behind Media, Weather, and Clock pages.
     pub(crate) media_ambient: Option<Box<crate::dock::state::MediaAmbientVisuals>>,
     /// Atmospheric particle/celestial Direct2D visual behind Weather and Clock pages.
@@ -521,6 +504,8 @@ pub struct DynamicIslandWindow {
     pub(crate) media_scrub_ratio: Option<f32>,
     /// Expanded System & Controls card of the current widget: `(widget id, spec, card)`,
     /// rebuilt at the start of every render so the capsule height follows its content.
+    /// Measured height of the expanded page named by the id (see `may_be_measured`).
+    pub(crate) measured_card: Option<(String, f32)>,
     pub(crate) system_card: Option<(
         String,
         crate::widgets::IslandDetailSpec,
@@ -536,9 +521,13 @@ pub struct DynamicIslandWindow {
     pub(crate) hovered_widget_sub: Option<u8>,
     pub(crate) pressed_chip: Option<usize>,
     pub(crate) hovered_action: Option<usize>,
+    /// Keyboard focus on the header's maximize/restore control.
+    pub(crate) maximize_keyboard_focus: bool,
     pub(crate) pressed_action: Option<usize>,
     /// Selected calendar day `(year, month, day)` for the Dynamic Island Clock bottom note drawer.
     pub(crate) clock_selected_day: Option<(i32, u32, u32)>,
+    /// Calendar geometry from the last painted clock detail.
+    pub(crate) clock_calendar: Option<(i32, u32, widgets::telemetry::CalendarGridInfo)>,
     pub(crate) clock_hovered_day: Option<u32>,
     pub(crate) clock_note_draft: String,
     pub(crate) clock_note_input_focused: bool,
@@ -556,6 +545,8 @@ pub struct DynamicIslandWindow {
     /// paging follow one policy.
     pub(crate) island: IslandState,
     pub(crate) details_node: VisualNode,
+    /// Long-lived texture behind `details_node`, reused across resize frames.
+    pub(crate) detail_surface: Option<crate::dock::dcomp::OwnedSurface>,
     /// `VisualNode::hide()` only parks the node with a zero transform; an
     /// expand/collapse morph must not re-apply a live transform to a parked
     /// node or its stale expanded surface reappears over the collapsed chip.
@@ -563,6 +554,7 @@ pub struct DynamicIslandWindow {
     pub(crate) detail_page_id: Option<String>,
     pub(crate) detail_spec: Option<IslandDetailSpec>,
     pub(crate) detail_layout: Option<IslandDetailLayout>,
+    pub(crate) detail_pack7: Option<crate::dock::dcomp::IslandPack7Detail>,
     /// Pairs the hook-routed wheel notch with its `WM_MOUSEWHEEL` twin.
     pub(crate) wheel_dedup: WheelDedup,
     pub(crate) last_wheel_page: Option<Instant>,
@@ -571,14 +563,17 @@ pub struct DynamicIslandWindow {
     pub(crate) refresh_hz: u32,
     pub(crate) last_fullscreen_scan: Option<Instant>,
     pub(crate) fullscreen_cached: bool,
-    /// True while `WS_EX_TRANSPARENT` is applied so pointer input passes straight
-    /// through to cross-process screen-capture overlays or while hiding.
+    /// Effective pointer passthrough from the user setting, screen capture, or hiding.
     pub(crate) input_passthrough: bool,
     /// Surface cache keys: an unchanged key skips the redraw, and a render pass that
     /// changed nothing skips `IDCompositionDevice::Commit`.
     pub(crate) page_keys: Vec<String>,
+    /// Persistent chip surfaces reused in place whenever pixel dimensions match.
+    pub(crate) page_surfaces: Vec<Option<crate::dock::dcomp::OwnedSurface>>,
     pub(crate) page_pos: Vec<(f32, f32)>,
     pub(crate) page_base: Vec<(f32, f32)>,
+    /// Buffers reused by every render pass (page rects, dividers, surface keys).
+    pub(crate) render_scratch: IslandRenderScratch,
     pub(crate) window_bounds: Option<(i32, i32, i32, i32)>,
     pub(crate) chrome_key: String,
     pub(crate) detail_key: String,
@@ -611,12 +606,19 @@ pub struct DynamicIslandWindow {
     pub(crate) waveform_timer: bool,
     pub(crate) minimal_text: Option<String>,
     pub(crate) minimal_is_lyric: bool,
-    pub(crate) gulp_start: Option<Instant>,
-    /// Active expand/collapse (maximize/minimize) morph animation `(start, expanding)`.
+    /// Active expand/collapse morph animation `(start, expanding)`.
     pub(crate) morph_anim: Option<(Instant, bool)>,
+    /// Functional maximized state inside the single Dynamic Island host.
+    pub(crate) maximized: bool,
+    /// Spring progress (`0.0` = Expanded, `1.0` = Maximized) driven by the
+    /// shared `opentaskbar_ui::motion` core engine.
+    pub(crate) maximize_motion: opentaskbar_ui::motion::MotionChannel,
+    pub(crate) maximize_last_tick: Option<Instant>,
     /// Active expanded page/slot transition `(start, direction)`: the detail
     /// card slides in from the navigation direction while fading in.
     pub(crate) detail_transition: Option<(Instant, i32)>,
+    /// MSAA/UIA child elements mirroring the painted controls.
+    pub(crate) accessible: AccessibleElements,
 }
 
 /// A parked details visual must stay parked for the whole morph: `hide()`
@@ -660,6 +662,7 @@ pub fn details_morph(
 
 /// `WidthForCurrentPage`: reference grows the island *height* to 246 DIP and picks an
 /// expanded width of at least 540 DIP (560 for media), never "collapsed + 246".
+#[allow(dead_code)]
 pub fn width_for_page(widget_id: &str, expanded: bool) -> f32 {
     let page = page_width(widget_id);
     if expanded {
@@ -669,6 +672,7 @@ pub fn width_for_page(widget_id: &str, expanded: bool) -> f32 {
     }
 }
 
+#[allow(dead_code)]
 pub fn page_width(widget_id: &str) -> PageWidth {
     match widget_id.to_ascii_lowercase().as_str() {
         "media" => MEDIA_PAGE,
@@ -681,7 +685,7 @@ pub fn page_width(widget_id: &str) -> PageWidth {
 // The former local copies silently diverged from production (different arity,
 // different `move_widget` offset type) and were tested instead of the real code.
 
-/// Mutable island state. `SetExpanded` starts a 180ms eased width transition;
+/// Mutable island state.
 /// `pre_process_input` consumes navigation keys while expanded.
 pub struct IslandState {
     pub visible: bool,
@@ -689,7 +693,6 @@ pub struct IslandState {
     pub expanded: bool,
     pub page_ids: Vec<String>,
     pub details: Option<WidgetDetails>,
-    pub(crate) animation_started: Option<Instant>,
     pub(crate) details_requested: bool,
 }
 
@@ -710,11 +713,11 @@ impl IslandState {
             expanded: false,
             page_ids,
             details: None,
-            animation_started: None,
             details_requested: false,
         }
     }
 
+    #[allow(dead_code)]
     pub fn current_widget(&self) -> Option<&str> {
         self.page_ids.get(self.page_index).map(String::as_str)
     }
@@ -725,37 +728,11 @@ impl IslandState {
             return false;
         }
         self.expanded = expanded;
-        self.animation_started = Some(Instant::now());
         if !expanded {
             self.details = None;
             self.details_requested = false;
         }
         true
-    }
-
-    pub fn animation_progress(&self, now: Instant) -> f32 {
-        let Some(started) = self.animation_started else {
-            return 1.0;
-        };
-        (now.saturating_duration_since(started).as_millis() as f32 / ISLAND_ANIM_MS as f32)
-            .clamp(0.0, 1.0)
-    }
-
-    pub fn animation_done(&self, now: Instant) -> bool {
-        self.animation_started.is_some_and(|started| {
-            now.saturating_duration_since(started) >= Duration::from_millis(ISLAND_ANIM_MS)
-        })
-    }
-
-    pub fn current_width(&self, now: Instant) -> f32 {
-        let id = self.current_widget().unwrap_or("");
-        let collapsed = width_for_page(id, false);
-        if !self.expanded {
-            return collapsed;
-        }
-        let expanded = width_for_page(id, true);
-        let t = cubic_ease_out(self.animation_progress(now));
-        collapsed + (expanded - collapsed) * t
     }
 
     pub fn go_page(&mut self, direction: isize) -> bool {
@@ -795,28 +772,10 @@ impl IslandState {
         }
     }
 
-    /// `TimedWidgetTile.DetailsRequested` hook: expand and ask the provider once per page.
-    pub fn request_details(
-        &mut self,
-        provider: impl FnOnce(&str) -> Option<WidgetDetails>,
-    ) -> bool {
-        let Some(id) = self.current_widget().map(str::to_owned) else {
-            return false;
-        };
-        self.set_expanded(true);
-        if self.details_requested {
-            return false;
-        }
-        self.details_requested = true;
-        self.details = provider(&id).filter(|d| !d.is_empty());
-        true
-    }
-
     pub fn reset_transient(&mut self) {
         self.expanded = false;
         self.details = None;
         self.details_requested = false;
-        self.animation_started = None;
         self.page_index = 0;
     }
 }

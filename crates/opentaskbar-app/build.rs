@@ -5,81 +5,18 @@
 use std::env;
 use std::path::PathBuf;
 
-// `cc` is used in non-Store builds to compile the embedded native updater.
-#[cfg(feature = "store")]
-use cc as _;
-
-#[cfg(not(feature = "store"))]
-mod updater {
-    use std::env;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    const IMAGE_FILE_MACHINE_I386: u16 = 0x014C;
-    const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
-
-    mod native {
-        include!("../../tools/build-support/native_exe.rs");
-    }
-
-    fn pe_machine(path: &Path) -> Option<u16> {
-        let bytes = fs::read(path).ok()?;
-        if bytes.len() < 0x40 || &bytes[..2] != b"MZ" {
-            return None;
-        }
-        let offset = u32::from_le_bytes(bytes[0x3C..0x40].try_into().ok()?) as usize;
-        let pe_end = offset.checked_add(4)?;
-        let machine_end = offset.checked_add(6)?;
-        if machine_end > bytes.len() || &bytes[offset..pe_end] != b"PE\0\0" {
-            return None;
-        }
-        Some(u16::from_le_bytes(
-            bytes[pe_end..machine_end].try_into().ok()?,
-        ))
-    }
-
-    pub fn build_native_updater() {
-        let target = env::var("TARGET").expect("TARGET");
-        let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-        let expected_machine = match target_arch.as_str() {
-            "x86_64" => IMAGE_FILE_MACHINE_AMD64,
-            "x86" => IMAGE_FILE_MACHINE_I386,
-            other => panic!("No native updater build rule for target architecture `{other}`"),
-        };
-
-        let manifest_dir =
-            PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-        let source = std::path::absolute(manifest_dir.join("../../tools/updater/updater.c"))
-            .expect("Bad updater source path");
-        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-
-        // A wrong-architecture helper must fail the build instead of shipping a
-        // binary that cannot update an installation of the same architecture.
-        let updater = native::try_build(&native::Spec {
-            name: "OpenTaskbarUpdater",
-            source: &source,
-            out_dir: &out_dir,
-            target: &target,
-            libs: &["user32", "shell32", "bcrypt"],
-        })
-        .unwrap_or_else(|err| panic!("{err}"));
-
-        let actual = pe_machine(&updater).unwrap_or(0);
-        assert!(
-            actual == expected_machine,
-            "updater PE machine mismatch: expected 0x{expected_machine:04X}, got 0x{actual:04X}"
-        );
-
-        println!(
-            "cargo:rustc-env=OT_UPDATER_EXE={}",
-            updater.to_string_lossy()
-        );
-        println!("cargo:rerun-if-changed={}", source.to_string_lossy());
-    }
-}
-
 fn main() {
     println!("cargo:rerun-if-env-changed=OPENTASKBAR_RELEASE_TAG");
+    // Opt-in runtime diagnostic counters (`OPENTASKBAR_NUI_COUNTERS=1`).
+    // A custom cfg keeps the default build free of the recording path without
+    // opening a packaging-channel feature switch.
+    println!("cargo:rerun-if-env-changed=OPENTASKBAR_NUI_COUNTERS");
+    println!("cargo:rustc-check-cfg=cfg(nui_counters)");
+    if env::var_os("OPENTASKBAR_NUI_COUNTERS")
+        .is_some_and(|value| !value.is_empty() && value != "0")
+    {
+        println!("cargo:rustc-cfg=nui_counters");
+    }
     let tag = env::var("OPENTASKBAR_RELEASE_TAG")
         .unwrap_or_else(|_| format!("v{}", env!("CARGO_PKG_VERSION")));
     let version = tag.strip_prefix('v').unwrap_or(&tag);
@@ -89,6 +26,11 @@ fn main() {
     println!("cargo:rerun-if-changed=resources/OpenTaskBar.ico");
 
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // Reserve an 8 MiB main-thread stack on MSVC so deeply nested GPUI settings
+        // modals and dropdown popovers never overflow Windows' default 1 MiB stack.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bin=OpenTaskBar=/STACK:8388608");
+        }
         // Generate the resource script so VERSIONINFO always matches the
         // workspace version (Properties > Details showed blank/gray fields
         // without it, issues #411/#416).
@@ -150,11 +92,16 @@ fn main() {
                 .replace('\\', "/"),
         );
         let rc_path = out_dir.join("opentaskbar.rc");
-        std::fs::write(&rc_path, rc).expect("write generated resource script");
+        let changed = match std::fs::read(&rc_path) {
+            Ok(previous) => previous != rc.as_bytes(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => panic!("read generated resource script: {error}"),
+        };
+        if changed {
+            std::fs::write(&rc_path, rc).expect("write generated resource script");
+        }
         embed_resource::compile(rc_path.to_string_lossy().into_owned(), embed_resource::NONE)
             .manifest_optional()
             .unwrap();
-        #[cfg(not(feature = "store"))]
-        updater::build_native_updater();
     }
 }

@@ -45,14 +45,15 @@ fn uptime_string_is_cached_per_minute() {
         assert_eq!(
             format_system_uptime(minutes),
             if d > 0 {
-                loc::t_fmt(
-                    "StatsUptimeDaysFormat",
-                    &[&d.to_string(), &h.to_string(), &m.to_string()],
-                )
+                loc::t(loc::Key::StatsUptimeDaysFormat.args(&[
+                    &d.to_string(),
+                    &h.to_string(),
+                    &m.to_string(),
+                ]))
             } else if h > 0 {
-                loc::t_fmt("StatsUptimeHoursFormat", &[&h.to_string(), &m.to_string()])
+                loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&h.to_string(), &m.to_string()]))
             } else {
-                loc::t_fmt("StatsUptimeMinutesFormat", &[&m.to_string()])
+                loc::t(loc::Key::StatsUptimeMinutesFormat.args(&[&m.to_string()]))
             }
         );
     }
@@ -82,9 +83,24 @@ fn bluetooth_summary_revision_only_tracks_visible_fields() {
         vec![bt_row("bt:A", 40)]
     ));
     assert_ne!(cache.revision, first);
+    // Changing the spare battery level (including None vs Some(0)) must move the revision.
+    let mut with_zero_spare = bt_row("bt:A", 40);
+    with_zero_spare.secondary_level = Some(0);
+    let rev_no_spare = cache.revision;
+    assert!(apply_bluetooth_snapshot(
+        &mut cache,
+        4,
+        vec![with_zero_spare]
+    ));
+    assert_ne!(cache.revision, rev_no_spare);
+    let mut with_spare = bt_row("bt:A", 40);
+    with_spare.secondary_level = Some(87);
+    let rev_zero_spare = cache.revision;
+    assert!(apply_bluetooth_snapshot(&mut cache, 5, vec![with_spare]));
+    assert_ne!(cache.revision, rev_zero_spare);
     // Error path marks rows stale: visible change, revision moves.
     let before_error = cache.revision;
-    assert!(apply_bluetooth_error(&mut cache, 3));
+    assert!(apply_bluetooth_error(&mut cache, 5));
     assert_ne!(cache.revision, before_error);
 }
 
@@ -92,7 +108,7 @@ fn bluetooth_summary_revision_only_tracks_visible_fields() {
 fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
     let mut sampler = NetSpeedSampler::default();
     let start = Instant::now();
-    let reading = |rx, tx| Some((rx, tx, "adapter".to_owned()));
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
 
     assert_eq!(sampler.apply_sample(None, start), None);
     assert_eq!(sampler.apply_sample(reading(1000, 500), start), None);
@@ -128,6 +144,240 @@ fn network_sampler_distinguishes_unavailable_zero_recovery_and_reset() {
         Some((10, 10))
     );
     assert_eq!(sampler.session_rx, None);
+}
+
+#[test]
+fn network_sampler_rates_consecutive_worker_samples_by_read_time() {
+    const INTERVAL: Duration = Duration::from_secs(1);
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
+
+    // The first published read only seeds the rate baseline.
+    assert_eq!(
+        sampler.apply_worker_sample(reading(1_000, 500), start, start, INTERVAL),
+        None
+    );
+    // The rate comes from the worker read timestamps, not from when the UI applies them.
+    assert_eq!(
+        sampler.apply_worker_sample(
+            reading(3_000, 1_500),
+            start + Duration::from_secs(2),
+            start + Duration::from_secs(2),
+            INTERVAL
+        ),
+        Some((1_000, 500))
+    );
+    assert_eq!(sampler.session_rx, Some(2_000));
+    assert_eq!(sampler.session_tx, Some(1_000));
+}
+
+#[test]
+fn network_sampler_attempt_is_claimed_once_per_interval() {
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+
+    assert!(sampler.claim_attempt(start, interval));
+    assert!(!sampler.claim_attempt(start + Duration::from_millis(999), interval));
+    assert!(sampler.claim_attempt(start + interval, interval));
+    assert!(!sampler.claim_attempt(start + Duration::from_millis(1_500), interval));
+    assert!(sampler.claim_attempt(start + Duration::from_secs(3), interval));
+}
+
+#[test]
+fn network_sampler_throttles_to_poll_interval_and_divides_by_real_elapsed_time() {
+    let reading = |rx: u64, tx: u64| Some(NetCountersReading::single(rx, tx, "adapter"));
+    for secs in [1_u64, 2, 3, 5] {
+        let interval = Duration::from_secs(secs);
+        let start = Instant::now();
+        let mut sampler = NetSpeedSampler::default();
+        assert!(sampler.claim_attempt(start, interval));
+        assert_eq!(
+            sampler.apply_worker_sample(reading(1_000, 500), start, start, interval),
+            None
+        );
+        let first = sampler.sample_generation;
+        if secs > 1 {
+            let mid = start + Duration::from_millis(secs * 1_000 - 500);
+            assert!(!sampler.claim_attempt(mid, interval));
+            assert_eq!(sampler.sample_generation, first);
+        }
+        // Same throughput at every interval: the byte delta grows with the real elapsed time.
+        assert!(sampler.claim_attempt(start + interval, interval));
+        let rate = sampler.apply_worker_sample(
+            reading(1_000 + 3_000_000 * secs, 500 + 250_000 * secs),
+            start + interval,
+            start + interval,
+            interval,
+        );
+        assert_eq!(rate, Some((3_000_000, 250_000)), "{secs} s");
+        assert_eq!(sampler.sample_generation, first + 1);
+        let cached = start + interval + Duration::from_millis(400);
+        assert!(!sampler.claim_attempt(cached, interval));
+        assert_eq!(sampler.sample_generation, first + 1);
+    }
+}
+
+#[test]
+fn network_sampler_resets_rate_across_a_stale_worker_sample() {
+    const INTERVAL: Duration = Duration::from_secs(1);
+    let mut sampler = NetSpeedSampler::default();
+    let start = Instant::now();
+    let reading = |rx, tx| Some(NetCountersReading::single(rx, tx, "adapter"));
+
+    assert_eq!(
+        sampler.apply_worker_sample(reading(1_000, 500), start, start, INTERVAL),
+        None
+    );
+
+    // A read from before sleep/resume is too old to rate across: it is dropped and
+    // the displayed speed cleared instead of producing a bogus average.
+    let read_before_sleep = start + Duration::from_secs(2);
+    let after_resume = read_before_sleep + Duration::from_secs(60);
+    assert_eq!(
+        sampler.apply_worker_sample(
+            reading(5_000, 2_500),
+            read_before_sleep,
+            after_resume,
+            INTERVAL
+        ),
+        None
+    );
+    assert_eq!(sampler.rx_bps, None);
+    assert_eq!(sampler.tx_bps, None);
+
+    // The first post-resume read seeds a new baseline, the next one rates normally.
+    assert_eq!(
+        sampler.apply_worker_sample(reading(5_100, 2_600), after_resume, after_resume, INTERVAL),
+        None
+    );
+    assert_eq!(
+        sampler.apply_worker_sample(
+            reading(6_100, 3_600),
+            after_resume + Duration::from_secs(1),
+            after_resume + Duration::from_secs(1),
+            INTERVAL
+        ),
+        Some((1_000, 1_000))
+    );
+}
+
+#[test]
+fn network_sampler_rebaselines_when_adapter_counters_reset() {
+    let interval = Duration::from_secs(2);
+    let start = Instant::now();
+    let mut sampler = NetSpeedSampler::default();
+    sampler.apply_sample(
+        Some(NetCountersReading::single(5_000, 5_000, "wifi")),
+        start,
+    );
+    // Counter reset on the same LUID never yields a wrapped/huge rate.
+    assert_eq!(
+        sampler.apply_sample(
+            Some(NetCountersReading::single(100, 100, "wifi")),
+            start + interval
+        ),
+        None
+    );
+    assert_eq!(sampler.adapter_name, "wifi");
+    assert_eq!(
+        sampler.apply_sample(
+            Some(NetCountersReading::single(4_100, 2_100, "wifi")),
+            start + interval * 2
+        ),
+        Some((2_000, 1_000))
+    );
+}
+
+#[test]
+fn network_sampler_ignores_lifetime_bytes_when_high_counter_adapter_joins_or_switches() {
+    let start = Instant::now();
+    let mut sampler = NetSpeedSampler::default();
+
+    // Baseline on Wi-Fi (LUID 1).
+    let wifi_only = |rx, tx| {
+        Some(NetCountersReading {
+            interfaces: vec![NetInterfaceCounters { luid: 1, rx, tx }],
+            adapter: "Wi-Fi".to_owned(),
+        })
+    };
+    assert_eq!(sampler.apply_sample(wifi_only(10_000, 5_000), start), None);
+
+    // High-counter Ethernet (LUID 2, 50 GB lifetime rx / 10 GB lifetime tx) comes up
+    // alongside Wi-Fi. Only Wi-Fi's delta (+2000 rx, +1000 tx over 2 s) is counted;
+    // Ethernet's lifetime bytes establish a baseline without spiking rate or session total.
+    let both = NetCountersReading {
+        interfaces: vec![
+            NetInterfaceCounters {
+                luid: 1,
+                rx: 12_000,
+                tx: 6_000,
+            },
+            NetInterfaceCounters {
+                luid: 2,
+                rx: 50_000_000_000,
+                tx: 10_000_000_000,
+            },
+        ],
+        adapter: "Ethernet".to_owned(),
+    };
+    assert_eq!(
+        sampler.apply_sample(Some(both), start + Duration::from_secs(2)),
+        Some((1_000, 500))
+    );
+    assert_eq!(sampler.session_rx, Some(2_000));
+    assert_eq!(sampler.session_tx, Some(1_000));
+
+    // Next tick: both LUIDs contribute their real deltas.
+    let both_next = NetCountersReading {
+        interfaces: vec![
+            NetInterfaceCounters {
+                luid: 1,
+                rx: 13_000,
+                tx: 6_500,
+            },
+            NetInterfaceCounters {
+                luid: 2,
+                rx: 50_000_003_000,
+                tx: 10_000_001_500,
+            },
+        ],
+        adapter: "Ethernet".to_owned(),
+    };
+    assert_eq!(
+        sampler.apply_sample(Some(both_next), start + Duration::from_secs(4)),
+        Some((2_000, 1_000))
+    );
+    assert_eq!(sampler.session_rx, Some(6_000));
+    assert_eq!(sampler.session_tx, Some(3_000));
+
+    // Complete switch to a brand-new high-counter VPN/USB NIC (LUID 3, 80 GB lifetime):
+    // re-baselines cleanly with None (no spike, session total preserved), then counts delta.
+    let usb_only = |rx, tx| {
+        Some(NetCountersReading {
+            interfaces: vec![NetInterfaceCounters { luid: 3, rx, tx }],
+            adapter: "USB Ethernet".to_owned(),
+        })
+    };
+    assert_eq!(
+        sampler.apply_sample(
+            usb_only(80_000_000_000, 20_000_000_000),
+            start + Duration::from_secs(6)
+        ),
+        None
+    );
+    assert_eq!(sampler.adapter_name, "USB Ethernet");
+    assert_eq!(sampler.session_rx, Some(6_000));
+    assert_eq!(
+        sampler.apply_sample(
+            usb_only(80_000_004_000, 20_000_002_000),
+            start + Duration::from_secs(8)
+        ),
+        Some((2_000, 1_000))
+    );
+    assert_eq!(sampler.session_rx, Some(10_000));
+    assert_eq!(sampler.session_tx, Some(5_000));
 }
 
 fn bt_row(id: &str, percent: u32) -> BluetoothBatteryDevice {
@@ -229,6 +479,46 @@ fn gpu_engine_name_is_extracted_from_pdh_instance() {
 }
 
 #[test]
+fn gpu_pid_is_extracted_from_pdh_instance() {
+    assert_eq!(
+        gpu_instance_pid("pid_1234_luid_0x00000000_0x0000F3A1_phys_0_eng_0_engtype_3D"),
+        Some(1234)
+    );
+    assert_eq!(gpu_instance_pid("pid__luid_0x0_eng_0_engtype_3D"), None);
+    assert_eq!(gpu_instance_pid("luid_0x0_0x1_eng_0_engtype_3D"), None);
+    assert_eq!(gpu_instance_pid("pid_x_luid_0x0_eng_0_engtype_3D"), None);
+}
+
+#[test]
+fn gpu_per_process_sums_engines_and_caps_at_one_hundred() {
+    let items = vec![
+        (
+            "pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
+            12.5,
+        ),
+        (
+            "pid_10_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
+            3.5,
+        ),
+        (
+            "pid_11_luid_0x0_0x1_phys_0_eng_0_engtype_3D".to_owned(),
+            70.0,
+        ),
+        (
+            "pid_11_luid_0x0_0x1_phys_0_eng_1_engtype_Copy".to_owned(),
+            70.0,
+        ),
+        // Malformed or non-finite instances never contribute.
+        ("pid_12_idle".to_owned(), f64::NAN),
+        ("not-a-process".to_owned(), 9.0),
+    ];
+    let per_process = gpu_per_process(&items);
+    assert_eq!(per_process.get(&10), Some(&16.0));
+    assert_eq!(per_process.get(&11), Some(&100.0));
+    assert!(!per_process.contains_key(&12));
+}
+
+#[test]
 fn reverse_geocode_payload_yields_geo_match() {
     let body = r#"{"city":"İstanbul","principalSubdivision":"İstanbul","countryName":"Turkey","countryCode":"TR","latitude":41.0,"longitude":29.0}"#;
     let geo = parse_reverse_geocode(body, 41.008, 28.978).expect("city must parse");
@@ -322,6 +612,19 @@ fn ai_provider_refresh_resets_loading_with_cooldown_on_spawn_failure() {
         Ok(())
     });
     assert_eq!(attempts, 2);
+}
+
+#[test]
+fn keyboard_pick_also_switches_our_own_foreground_flyout() {
+    // Our flyout holds the foreground: it decides the shared layout, so it switches too.
+    assert!(own_foreground_takes_layout(0x200, 0x100, 42, 42));
+    // The target app itself is in front: one request is enough.
+    assert!(!own_foreground_takes_layout(0x100, 0x100, 7, 42));
+    // Another app is in front: never touch a window we were not asked to switch.
+    assert!(!own_foreground_takes_layout(0x300, 0x100, 7, 42));
+    // No foreground window or unknown owner.
+    assert!(!own_foreground_takes_layout(0, 0x100, 42, 42));
+    assert!(!own_foreground_takes_layout(0x200, 0x100, 0, 0));
 }
 
 #[test]
@@ -553,87 +856,6 @@ fn failed_full_ai_fetch_backs_off_instead_of_polling_every_tick() {
     assert_eq!(ai_full_retry_delay(Some(86_400)), Duration::from_mins(30));
 }
 
-/// Builds a HWiNFO shared-memory snapshot with `(type, label, unit, value)` readings.
-fn hwinfo_snapshot(signature: &[u8; 4], readings: &[(u32, &str, &str, f64)]) -> Vec<u8> {
-    const OFFSET: usize = 48;
-    const SIZE: usize = 460;
-    let mut bytes = vec![0u8; OFFSET + readings.len() * SIZE];
-    bytes[0..4].copy_from_slice(signature);
-    bytes[32..36].copy_from_slice(&(OFFSET as u32).to_le_bytes());
-    bytes[36..40].copy_from_slice(&(SIZE as u32).to_le_bytes());
-    bytes[40..44].copy_from_slice(&(readings.len() as u32).to_le_bytes());
-    for (index, (kind, label, unit, value)) in readings.iter().enumerate() {
-        let base = OFFSET + index * SIZE;
-        bytes[base..base + 4].copy_from_slice(&kind.to_le_bytes());
-        bytes[base + 12..base + 12 + label.len()].copy_from_slice(label.as_bytes());
-        bytes[base + 268..base + 268 + unit.len()].copy_from_slice(unit.as_bytes());
-        bytes[base + 284..base + 292].copy_from_slice(&value.to_le_bytes());
-    }
-    bytes
-}
-
-#[test]
-fn hwinfo_cpu_temperature_prefers_the_package_control_sensor() {
-    let snapshot = hwinfo_snapshot(
-        b"HWiS",
-        &[
-            (1, "Core0 (CCD1)", "C", 41.9),
-            (2, "CPU (Tctl/Tdie)", "V", 1.2),
-            (1, "CPU Package", "C", 60.0),
-            (1, "CPU (Tctl/Tdie)", "C", 60.9),
-        ],
-    );
-    assert_eq!(parse_cpu_temperature(&snapshot), Some(60.9));
-
-    let intel = hwinfo_snapshot(b"HWiS", &[(1, "CPU Package", "F", 140.0)]);
-    let celsius = parse_cpu_temperature(&intel).unwrap_or_default();
-    assert!((celsius - 60.0).abs() < 0.01, "{celsius}");
-}
-
-#[test]
-fn hwinfo_cpu_temperature_is_absent_without_live_sensor_data() {
-    let reading = [(1, "CPU (Tctl/Tdie)", "C", 60.9)];
-    assert_eq!(
-        parse_cpu_temperature(&hwinfo_snapshot(b"DEAD", &reading)),
-        None
-    );
-    assert_eq!(
-        parse_cpu_temperature(&hwinfo_snapshot(
-            b"HWiS",
-            &[(1, "GPU Temperature", "C", 50.0)]
-        )),
-        None
-    );
-    assert_eq!(
-        parse_cpu_temperature(&hwinfo_snapshot(
-            b"HWiS",
-            &[(1, "CPU Package", "C", f64::NAN)]
-        )),
-        None
-    );
-    assert_eq!(parse_cpu_temperature(&[]), None);
-
-    // A header that claims more readings than the mapping holds stops at the last whole one.
-    let mut truncated = hwinfo_snapshot(b"HWiS", &reading);
-    truncated[40..44].copy_from_slice(&1000u32.to_le_bytes());
-    assert_eq!(parse_cpu_temperature(&truncated), Some(60.9));
-    truncated.truncate(48 + 100);
-    assert_eq!(parse_cpu_temperature(&truncated), None);
-}
-
-#[test]
-fn keyboard_pick_also_switches_our_own_foreground_flyout() {
-    // Our flyout holds the foreground: it decides the shared layout, so it switches too.
-    assert!(own_foreground_takes_layout(0x200, 0x100, 42, 42));
-    // The target app itself is in front: one request is enough.
-    assert!(!own_foreground_takes_layout(0x100, 0x100, 7, 42));
-    // Another app is in front: never touch a window we were not asked to switch.
-    assert!(!own_foreground_takes_layout(0x300, 0x100, 7, 42));
-    // No foreground window or unknown owner.
-    assert!(!own_foreground_takes_layout(0, 0x100, 42, 42));
-    assert!(!own_foreground_takes_layout(0x200, 0x100, 0, 0));
-}
-
 #[test]
 fn place_search_lists_each_place_with_the_areas_it_belongs_to() {
     let path = build_place_search_path("Kadıköy", Some("tr"), "tr");
@@ -823,4 +1045,273 @@ fn a_new_location_fetches_even_while_the_previous_one_is_in_flight() {
     assert!(!is_current_weather_request(&mut g, "Erzurum, Turkey"));
     assert!(g.loading);
     drop(g);
+}
+
+#[test]
+fn ai_account_robot_state_maps_disconnected_to_sleeping() {
+    let now = 1_700_000_000_000i64;
+    assert_eq!(
+        ai_account_robot_state(false, false, None, now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+    assert_eq!(
+        ai_account_robot_state(false, false, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+    assert_eq!(
+        ai_account_robot_state(false, true, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Sleeping
+    );
+}
+
+#[test]
+fn ai_account_robot_state_maps_fresh_and_stale_boundaries() {
+    let now = 1_700_000_000_000i64;
+    let threshold_ms = i64::try_from(AI_ACCOUNT_STALE_THRESHOLD.as_millis()).unwrap_or(i64::MAX);
+    assert_eq!(
+        AI_ACCOUNT_STALE_THRESHOLD,
+        AI_REFRESH_INTERVAL.saturating_mul(2)
+    );
+
+    // Connected with fresh data (0 ms and 1 ms before stale boundary) -> Awake.
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Awake
+    );
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms + 1),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Awake
+    );
+    // Slight backward clock step stays Awake.
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now + 5_000),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD
+        ),
+        AiAccountRobotState::Awake
+    );
+
+    // Connected at and beyond the stale boundary -> Thinking.
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(
+            true,
+            false,
+            Some(now - threshold_ms - 1),
+            now,
+            AI_ACCOUNT_STALE_THRESHOLD,
+        ),
+        AiAccountRobotState::Thinking
+    );
+
+    // Connected with missing/non-positive timestamp or active refresh -> Thinking.
+    assert_eq!(
+        ai_account_robot_state(true, false, None, now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(0), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, false, Some(-10), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+    assert_eq!(
+        ai_account_robot_state(true, true, Some(now), now, AI_ACCOUNT_STALE_THRESHOLD),
+        AiAccountRobotState::Thinking
+    );
+}
+
+#[test]
+fn ai_provider_robot_state_from_records_covers_all_providers_and_source_changes() {
+    let now = 1_700_000_000_000i64;
+    let stale_ms = i64::try_from(AI_ACCOUNT_STALE_THRESHOLD.as_millis()).unwrap_or(i64::MAX);
+
+    for meta in AI_PROVIDERS {
+        let disconnected = AiAuthProbe {
+            source: AiAuthSource::None,
+            cli_installed: false,
+            has_token: false,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let connected = AiAuthProbe {
+            source: AiAuthSource::Dpapi,
+            cli_installed: false,
+            has_token: true,
+            env_override: false,
+            secret_key: "",
+            env_var_hint: "",
+        };
+        let env_connected = AiAuthProbe {
+            source: AiAuthSource::Env,
+            cli_installed: false,
+            has_token: true,
+            env_override: true,
+            secret_key: "",
+            env_var_hint: "",
+        };
+
+        let mut records = HashMap::new();
+        records.insert(
+            meta.id.to_owned(),
+            AiProviderRefreshRecord {
+                refreshed_at_unix_ms: now - 60_000,
+                source: ai_auth_source_tag(AiAuthSource::Dpapi).to_owned(),
+            },
+        );
+
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &disconnected, false, &records, now),
+            AiAccountRobotState::Sleeping
+        );
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &connected, false, &records, now),
+            AiAccountRobotState::Awake
+        );
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &connected, true, &records, now),
+            AiAccountRobotState::Thinking
+        );
+        // Switching auth source invalidates the old source's freshness until refreshed.
+        assert_eq!(
+            ai_provider_robot_state_from_records(meta.id, &env_connected, false, &records, now),
+            AiAccountRobotState::Thinking
+        );
+        // Crossing the stale threshold switches Awake -> Thinking.
+        assert_eq!(
+            ai_provider_robot_state_from_records(
+                meta.id,
+                &connected,
+                false,
+                &records,
+                now - 60_000 + stale_ms,
+            ),
+            AiAccountRobotState::Thinking
+        );
+    }
+}
+
+#[test]
+fn ai_refresh_records_roundtrip_filters_invalid_entries() {
+    let unique = format!(
+        "otb-ai-refresh-test-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    let path = dir.join("ai-refresh-state.json");
+
+    // Missing file returns an empty map.
+    assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
+
+    let first_id = AI_PROVIDERS[0].id;
+    let mut records = HashMap::new();
+    records.insert(
+        first_id.to_owned(),
+        AiProviderRefreshRecord {
+            refreshed_at_unix_ms: 1_700_000_123_456,
+            source: "cli".to_owned(),
+        },
+    );
+    assert!(save_ai_refresh_records_to(&path, &records));
+
+    let loaded = load_ai_refresh_records_from(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(
+        loaded.get(first_id),
+        Some(&AiProviderRefreshRecord {
+            refreshed_at_unix_ms: 1_700_000_123_456,
+            source: "cli".to_owned(),
+        })
+    );
+
+    // Unknown provider ids and non-positive timestamps are discarded on load.
+    let raw = format!(
+        "{{\"{first_id}\":{{\"refreshed_at_unix_ms\":0,\"source\":\"dpapi\"}},\"unknown_provider\":{{\"refreshed_at_unix_ms\":12345}}}}",
+    );
+    assert!(std::fs::write(&path, raw).is_ok());
+    assert_eq!(load_ai_refresh_records_from(&path).len(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn format_speed_with_supports_bytes_bits_and_decimal_toggle() {
+    // Bytes (default)
+    assert_eq!(format_speed_with(0, false, true), "0 B/s");
+    assert_eq!(format_speed_with(512, false, true), "512 B/s");
+    assert_eq!(format_speed_with(4096, false, true), "4 KB/s");
+    assert_eq!(format_speed_with(13_002_342, false, true), "12.4 MB/s");
+    assert_eq!(format_speed_with(13_002_342, false, false), "12 MB/s");
+    assert_eq!(format_speed(13_002_342), "12.4 MB/s");
+
+    // Bits
+    assert_eq!(format_speed_with(0, true, true), "0 bps");
+    assert_eq!(format_speed_with(100, true, true), "800 bps");
+    assert_eq!(format_speed_with(1_000, true, true), "8 Kbps");
+    assert_eq!(format_speed_with(13_002_342, true, true), "104.0 Mbps");
+    assert_eq!(format_speed_with(13_002_342, true, false), "104 Mbps");
+}
+
+#[test]
+fn metric_history_clones_share_one_bounded_recording() {
+    let mut sampler = MetricHistory::default();
+    let mut reader = sampler.clone();
+    for value in 0..(SPARKLINE_CAPACITY + 5) {
+        sampler.push(value as f32 / 100.0);
+    }
+    let seen = reader.with_samples(<[f32]>::to_vec);
+    // Oldest samples are dropped at capacity, and every clone sees the same ring.
+    assert_eq!(seen.len(), SPARKLINE_CAPACITY);
+    assert_eq!(seen.first(), Some(&0.05));
+    assert_eq!(
+        seen.last().copied(),
+        Some((SPARKLINE_CAPACITY + 4) as f32 / 100.0)
+    );
+    assert_eq!(reader.as_vec(), seen);
+    reader.clear();
+    assert_eq!(sampler.as_vec(), [] as [f32; 0]);
+}
+
+#[test]
+fn a_second_stats_sample_within_a_second_reuses_the_reading() {
+    let mut sampler = SystemStatsSampler::default();
+    let first = sampler.sample();
+    let second = sampler.sample();
+    assert_eq!(first, second);
+    // Only the first call recorded a history point.
+    assert_eq!(sampler.cpu_history.with_samples(<[f32]>::len), 1);
+    assert_eq!(sampler.ram_history.with_samples(<[f32]>::len), 1);
+}
+
+#[test]
+fn a_duplicate_gpu_reading_within_a_second_is_recorded_once() {
+    let mut sampler = SystemStatsSampler::default();
+    sampler.push_gpu_history(0.5);
+    sampler.push_gpu_history(0.5);
+    assert_eq!(sampler.gpu_history.with_samples(<[f32]>::len), 1);
+    // A changed reading is recorded even within the second.
+    sampler.push_gpu_history(0.75);
+    assert_eq!(sampler.gpu_history.as_vec(), [0.5, 0.75]);
 }

@@ -1,6 +1,6 @@
 # OpenTaskbar
 
-[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md)
+[English](README.md) · [Deutsch](README.de-DE.md) · [Español](README.es-ES.md) · [Français](README.fr-FR.md) · [Italiano](README.it-IT.md) · [日本語](README.ja-JP.md) · [한국어](README.ko-KR.md) · [Nederlands](README.nl-NL.md) · [Polski](README.pl-PL.md) · [Português (Brasil)](README.pt-BR.md) · [Русский](README.ru-RU.md) · [Türkçe](README.tr-TR.md) · [Українська](README.uk-UA.md) · [简体中文（中国）](README.zh-CN.md) · [繁體中文（台灣）](README.zh-TW.md) · [العربية](README.ar.md) · [Български](README.bg-BG.md) · [हिन्दी](README.hi-IN.md) · [Bahasa Indonesia](README.id-ID.md) · [සිංහල](README.si-LK.md) · [Српски (ћирилица)](README.sr-Cyrl-RS.md) · [Srpski (latinica)](README.sr-Latn-RS.md) · [Svenska](README.sv-SE.md) · [தமிழ்](README.ta-LK.md) · [粵語 (香港)](README.yue-Hant-HK.md)
 
 <div align="center">
 
@@ -10,17 +10,20 @@
 </picture>
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows)](https://github.com/alztrk/opentaskbar)
-[![Runtime](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
+[![Runtime](https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust)](https://github.com/alztrk/opentaskbar)
 [![Architecture](https://img.shields.io/badge/Architecture-x64%20%7C%20x86-blue?style=flat-square)](https://github.com/alztrk/opentaskbar)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/Tests-cargo%20test-brightgreen?style=flat-square)](crates/opentaskbar-core/tests)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/opentaskbar/)
+
+[![Get it from Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9p9f67j3q5h8)
 
 <img src="docs/guides/screenshots/hero-desktop-2026-11.jpg" alt="OpenTaskbar na pulpicie" width="100%" />
 <img src="docs/guides/screenshots/hero-dock-crop-2026-11.png" alt="Pływający dok" width="100%" />
 
 </div>
 
-OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji. Najedź na ikonę, a urośnie; kliknij, a aplikacja się otworzy. Działa w Windows 10 i 11. Użyj instalatora MSI, aby umieścić go w dowolnym folderze, albo po prostu uruchom przenośny EXE — żadna z opcji nie wymaga uprawnień administratora.
+OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji. Najedź na ikonę, a urośnie; kliknij, a aplikacja się otworzy. Działa w Windows 10 i 11 i jest dostępny również w Microsoft Store. Użyj instalatora MSI, aby umieścić go w dowolnym folderze, albo po prostu uruchom przenośny EXE — żadna z opcji nie wymaga uprawnień administratora.
 
 ## Co z nim możesz robić
 
@@ -28,9 +31,9 @@ OpenTaskbar zastępuje pasek zadań Windows pływającym rzędem ikon aplikacji.
 - **Trzymaj aplikacje pod ręką.** Przeciągnij aplikację na dok, aby ją przypiąć. Przesuwaj ikony, łącz powiązane aplikacje w grupę lub utwórz stos folderów. Przeciągnij ikonę z doku, aby ją odczepić.
 - **Sięgaj po elementy sterowania Windows.** Start, Szukaj, Widok zadań i Kosz mają własne przyciski. Daj ikonom Start, Szukaj i Widok zadań własne kolory lub zostaw je dopasowane do motywu. Kosz ma ten sam rozmiar co ikony aplikacji i powiększa się oraz animuje jak one. Kliknij aplikację prawym przyciskiem, aby zobaczyć jej listę szybkiego dostępu Windows (przypięte zadania i ostatnie pliki).
 - **Ukrywaj, kiedy chcesz.** Wybierz, czy ma być zawsze widoczny, ukrywać się, gdy okno go zakrywa, czy pojawiać się dopiero po przesunięciu myszy do jego krawędzi. Ustępuje też miejscom pełnoekranowych gier i filmów.
-- **Zrób go swoim.** Przenieś go na dół, lewą lub prawą krawędź ekranu; zmień rozmiar, narożniki i przezroczystość; wybierz jeden z sześciu motywów kolorystycznych lub dodaj własny. Zrób dok znacznie mniejszy lub większy, wymiaruj jego ikony osobno i zbliż je do siebie — zobacz [Dostosuj swój dok](#dostosuj-swój-dok). Możesz nawet zmienić ikony aplikacji — zobacz [Motywy](docs/guides/themes.md).
+- **Zrób go swoim.** Przenieś go na dół, lewą lub prawą krawędź ekranu; zmień rozmiar, narożniki i przezroczystość; wybierz jeden z dwunastu motywów kolorystycznych lub dodaj własny. Zrób dok znacznie mniejszy lub większy, wymiaruj jego ikony osobno i zbliż je do siebie — zobacz [Dostosuj swój dok](#dostosuj-swój-dok). Możesz nawet zmienić ikony aplikacji — zobacz [Motywy](docs/guides/themes.md).
 - **Animuj ikony.** Dostosuj skalę powiększenia ikon i wybierz, co się dzieje przy wskazaniu, otwarciu, przywracaniu lub zamykaniu aplikacji albo gdy aplikacja wymaga uwagi.
-- **Zobacz przydatne rzeczy jednym spojrzeniem.** W katalogu występuje 25 wbudowanych widżetów, w tym zegar i data, pogoda, postęp dnia, stoper, odliczanie, statystyki systemu, prędkość sieci, bateria, bateria Bluetooth, pamięć, dziewięciu dostawców limitów AI, multimedia, dźwięk, szybkie ustawienia, układ klawiatury, skupienie i zrzut ekranu. Folder Stacks i App Groups to pomocnicy tylko dla doku; Pokaż pulpit to akcja powłoki. Możesz też [dodać własne widżety](docs/guides/custom-widgets.md) ładowane dynamicznie. Włącz **Kompaktowe użycie AI**, aby każdy limit AI skurczył się do logo i tego, co zostało z limitu 5 godzin; wskaż go, aby rozwinąć. **Kompaktowe multimedia** robi to samo dla widżetu multimediów: kurczy się do okładki albumu i fali dźwiękowej podążającej za muzyką, a otwiera się do tytułu, wykonawcy i pozostałego czasu.
+- **Zobacz przydatne rzeczy jednym spojrzeniem.** W katalogu występuje 62 wbudowane widżety (łącznie 65, w tym pomocnicy tylko dla doku Folder Stacks i App Groups oraz akcja powłoki Pokaż pulpit), w tym zegar i data, pogoda, postęp dnia, stoper, odliczanie, statystyki systemu, prędkość sieci, bateria, bateria Bluetooth, pamięć, dziewięciu dostawców limitów AI, multimedia, dźwięk, szybkie ustawienia, układ klawiatury, skupienie i zrzut ekranu. Możesz też [dodać własne widżety](docs/guides/custom-widgets.md) ładowane dynamicznie. Włącz **Kompaktowe użycie AI**, aby każdy limit AI skurczył się do logo i tego, co zostało z limitu 5 godzin; wskaż go, aby rozwinąć. **Kompaktowe multimedia** robi to samo dla widżetu multimediów: kurczy się do okładki albumu i fali dźwiękowej podążającej za muzyką, a otwiera się do tytułu, wykonawcy i pozostałego czasu.
 - **Wykorzystaj cały ekran.** Z dokiem na dole zmaksymalizowane okna kończą się tuż u jego góry, nawet gdy dok jest krótszy niż pasek zadań Windows, i podążają za nim przy zmianie rozmiaru.
 - **Użyj każdego ekranu.** Mieć dok na każdym monitorze albo użyj opcjonalnego paska u góry ekranu.
 - **Dotyk i pióro też działają.** Stuknij, aby otworzyć, przytrzymaj długo, aby otworzyć menu kontekstowe, przeciągnij, aby zmienić kolejność, dwupalczaste przesuwanie i flick na doku, Dynamic Island i wyskakujących oknach. Pióra działają jak precyzyjne kontakty, łącznie z najechaniem. Okno Ustawień zachowuje klasyczne zachowanie dotyku jak myszy.
@@ -77,14 +80,20 @@ Samo okno Ustawień ma płaski, neutralny wygląd: małe narożniki, szare kolor
 
 ## Uruchomienie
 
+### Microsoft Store
+
+[Zainstaluj OpenTaskbar z Microsoft Store](https://apps.microsoft.com/detail/9p9f67j3q5h8).
+
+### GitHub Releases
+
 1. Przejdź na [GitHub Releases](https://github.com/alztrk/opentaskbar/releases) i pobierz instalator MSI: [`OpenTaskbar-x64.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.msi) (większość PC) lub [`OpenTaskbar-x86.msi`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x86.msi) (Windows 32-bitowy).
 2. Kliknij dwukrotnie i wybierz dowolny folder na stronie **Destination Folder**. Instaluje się tylko dla Twojego użytkownika, dodaje skrót w menu Start i można go usunąć z Ustawienia → Aplikacje. Nie wymaga uprawnień administratora ani dodatkowego oprogramowania.
 
 Wolisz nic nie instalować? Pobierz [`OpenTaskbar-x64.exe`](https://github.com/alztrk/opentaskbar/releases/latest/download/OpenTaskbar-x64.exe) (lub wersję x86) i kliknij dwukrotnie — działa tam, gdzie go umieścisz. Wersja przenośna sama sprawdza nowe wersje. Wydania zawierają też przenośny ZIP, gotowy do Store pakiet MSIX oraz `checksums.txt` (SHA-256) do weryfikacji.
 
-Potrzebujesz Windows 10 (wersja 2004 lub nowsza) albo Windows 11. Zobacz [Instalacja](docs/guides/installing.md), aby poznać transformacje językowe, ciche wdrażanie i uwagi dotyczące menedżerów pakietów.
+Potrzebujesz Windows 10 (wersja 2004 lub nowsza) albo Windows 11. Zobacz [Instalacja](docs/guides/installing.md), aby poznać transformacje językowe, ciche wdrażanie i uwagi dotyczące menedżerów pakietów. Wszystkie oficjalne kanały i status katalogów firm trzecich znajdziesz w [Dystrybucja i dostępność](docs/guides/distribution.md).
 
-Aby zmienić język lub wygląd, otwórz **Ustawienia → Wygląd**. Dostępnych jest 15 języków, w tym chiński tradycyjny (Tajwan); zobacz [Języki](docs/guides/localization.md).
+Aby zmienić język lub wygląd, otwórz **Ustawienia → Wygląd**. Dostępnych jest 25 języków, w tym chiński tradycyjny (Tajwan); zobacz [Języki](docs/guides/localization.md).
 
 ## Prywatność i licencja
 
@@ -93,7 +102,7 @@ OpenTaskbar nie zbiera o Tobie żadnych informacji. Wersja przenośna domyślnie
 <details>
 <summary><strong>Szczegóły techniczne (dla programistów)</strong></summary>
 
-Wersja **v0.3.5-dev** (kanał deweloperski; stabilne wydania są publikowane jako `vX.Y.Z-stable`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
+Wersja **v0.3.7-stable** (kanał stabilny; wydania deweloperskie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>`). Korzeń repozytorium jest workspace'em Cargo; wszystkie poniższe polecenia uruchamiaj z niego.
 
 ### Budowanie i sprawdzanie
 
@@ -116,10 +125,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 cargo xtask gate locale
+cargo xtask gate source
 cargo xtask gate version
 ```
 
-Budowanie wymaga Rust 1.95+ (edycja 2024, MSVC w Windows) oraz WiX 5.0.2 / Windows SDK dla instalatorów. Wygenerowane pliki budowania i pakowania znajdują się w `artifacts/`: produkty pośrednie Cargo w `artifacts/cargo/`, przenośne i wersji plików wydań w `artifacts/release/`, pakiety MSI w `artifacts/msi-rust/`, a prace i pakiety MSIX w `artifacts/msix-rust/`.
+Budowanie wymaga Rust 1.100+ (edycja 2024, MSVC w Windows) oraz WiX 5.0.2 / Windows SDK dla instalatorów. Wygenerowane pliki budowania i pakowania znajdują się w `artifacts/`: produkty pośrednie Cargo w `artifacts/cargo/`, przenośne i wersji plików wydań w `artifacts/release/`, pakiety MSI w `artifacts/msi-rust/`, a prace i pakiety MSIX w `artifacts/msix-rust/`.
 
 ```bash
 cargo xtask release --help
@@ -144,7 +154,7 @@ cargo xtask target status
 cargo xtask target clean --dry-run
 ```
 
-Wydania deweloperskie automatycznie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>` (np. `v0.3.5-0123abcd`); stabilne zachowują `vX.Y.Z-stable`. Workspace używa `X.Y.Z-dev` lub `X.Y.Z-stable`; starsze tagi `dev.N` nadal są akceptowane dla zgodności. Przepływ Release akceptuje puste wejście tagu. Jawne tagi muszą odpowiadać numerycznej wersji workspace'u, kanałowi, tożsamości MSIX oraz, dla tagów commitów, Git HEAD. Żadna wersja źródłowa nie jest automatycznie zwiększana. Dostarczana aplikacja osadza tag wydania i porównuje aktualizacje deweloperskie o tej samej podstawie według czasu publikacji na GitHub, a nie kolejności SHA. Ścieżki Windows są normalizowane dla zewnętrznych narzędzi pakujących; UPX działa na względnej nazwie pliku staging i weryfikuje spakowany EXE przed promocją. Natywna CLI wydań szybko zawodzi i zapisuje wyniki pod `artifacts/`. `all` buduje obie architektury. MSI zawiera 13 transformacji językowych na architekturę; MSIX pozostaje niepodpisany dla Microsoft Store. Przenośne EXE i instalatory MSI są niepodpisane. Generator manifestów wyprowadza hasze menedżerów pakietów z zweryfikowanych sum kontrolnych wydania; manifest wydania i deskryptory WinGet/Scoop są przechowywane w 90-dniowym technicznym artefakcie CI zamiast publikowanych jako zasoby (deskryptory można regenerować z `checksums.txt` i tagu). Publikacja nadal jest operacją GitHub Actions autoryzowaną przez właściciela; CLI nie publikuje. Git jest lokalizowany automatycznie z PATH, rejestru Git for Windows, standardowych katalogów instalacji oraz typowych lokalizacji przenośnych/menedżerów pakietów (w tym GitHub Desktop). Dla nietypowej instalacji ustaw `OPENTASKBAR_GIT` na bezwzględną ścieżkę wykonywalną. `cargo xtask release doctor` zgłasza rozwiązaną ścieżkę i wersję. Wymagany jest czysty checkout Git: manifest wydania zapisuje commit źródłowy, tag oraz SHA-256 każdego artefaktu. Pakowanie weryfikuje każdy artefakt i promuje zweryfikowany katalog staging; w razie niepowodzenia zachowywany jest poprzedni oznaczony pakiet wydania. Nie uruchamiaj równoległych poleceń wydań. Jeśli przerwany przebieg pozostawi `artifacts/release.backup` lub `artifacts/release.lock`, zweryfikuj, czy żaden proces wydania nie jest aktywny, zanim odzyskasz kopię lub usuniesz nieaktualną blokadę. Przetestuj pełny potok bez publikacji przez Actions → Manual Packaging → full_release na recenzowanej gałęzi. Walidacja WinGet używa zainstalowanego klienta winget; jeśli jest niedostępny w CI, uruchom validate-manifests lokalnie. Stare skrypty pakujące PowerShell zostały wycofane.
+Wydania deweloperskie automatycznie używają `vX.Y.Z-<8-znakowy SHA Git HEAD>` (np. `v0.3.5-0123abcd`); stabilne zachowują `vX.Y.Z-stable`. Workspace używa `X.Y.Z-dev` lub `X.Y.Z-stable`; starsze tagi `dev.N` nadal są akceptowane dla zgodności. Przepływ Release akceptuje puste wejście tagu. Jawne tagi muszą odpowiadać numerycznej wersji workspace'u, kanałowi, tożsamości MSIX oraz, dla tagów commitów, Git HEAD. Żadna wersja źródłowa nie jest automatycznie zwiększana. Dostarczana aplikacja osadza tag wydania i porównuje aktualizacje deweloperskie o tej samej podstawie według czasu publikacji na GitHub, a nie kolejności SHA. Ścieżki Windows są normalizowane dla zewnętrznych narzędzi pakujących; UPX działa na względnej nazwie pliku staging i weryfikuje spakowany EXE przed promocją. Natywna CLI wydań szybko zawodzi i zapisuje wyniki pod `artifacts/`. `all` buduje obie architektury. MSI zawiera 24 transformacji językowych na architekturę; MSIX pozostaje niepodpisany dla Microsoft Store. Przenośne EXE i instalatory MSI są niepodpisane. Generator manifestów wyprowadza hasze menedżerów pakietów z zweryfikowanych sum kontrolnych wydania; manifest wydania i deskryptory WinGet/Scoop są przechowywane w 90-dniowym technicznym artefakcie CI zamiast publikowanych jako zasoby (deskryptory można regenerować z `checksums.txt` i tagu). Publikacja nadal jest operacją GitHub Actions autoryzowaną przez właściciela; CLI nie publikuje. Git jest lokalizowany automatycznie z PATH, rejestru Git for Windows, standardowych katalogów instalacji oraz typowych lokalizacji przenośnych/menedżerów pakietów (w tym GitHub Desktop). Dla nietypowej instalacji ustaw `OPENTASKBAR_GIT` na bezwzględną ścieżkę wykonywalną. `cargo xtask release doctor` zgłasza rozwiązaną ścieżkę i wersję. Wymagany jest czysty checkout Git: manifest wydania zapisuje commit źródłowy, tag oraz SHA-256 każdego artefaktu. Pakowanie weryfikuje każdy artefakt i promuje zweryfikowany katalog staging; w razie niepowodzenia zachowywany jest poprzedni oznaczony pakiet wydania. Nie uruchamiaj równoległych poleceń wydań. Jeśli przerwany przebieg pozostawi `artifacts/release.backup` lub `artifacts/release.lock`, zweryfikuj, czy żaden proces wydania nie jest aktywny, zanim odzyskasz kopię lub usuniesz nieaktualną blokadę. Przetestuj pełny potok bez publikacji przez Actions → Manual Packaging → full_release na recenzowanej gałęzi. Walidacja WinGet używa zainstalowanego klienta winget; jeśli jest niedostępny w CI, uruchom validate-manifests lokalnie. Stare skrypty pakujące PowerShell zostały wycofane.
 
 Testy obejmują deterministyczną logikę ustawień/i18n/odzyskiwania powłoki; rzeczywiste zachowanie w Windows wymaga ręcznych kontroli w [docs/development/windows-reliability-audit.md](docs/development/windows-reliability-audit.md). Notatki projektowe: [docs/development/windows-taskbar-model.md](docs/development/windows-taskbar-model.md).
 
@@ -161,6 +171,8 @@ Dolny dok rezerwuje tylko widoczny pasek i dolny odstęp, na każdym monitorze, 
 | `--restore` | Odtwórz dziennik odzyskiwania paska zadań/flyoutów i zakończ |
 | `--extract-icons` | Worker wyodrębniania ikon sterowany przez stdin/stdout |
 | `--software-render` | Wymuś renderowanie programowe dla tego uruchomienia |
+| `--uninstall-cleanup` | Usuwa artefakty uruchamiania i dane aplikacji podczas odinstalowywania |
+| `--read-jumplist` | Worker pomocniczy odczytujący listę szybkiego dostępu aplikacji |
 | `--update*` / `action=update*` | Argumenty aktywacji powiadomień o aktualizacjach obsługiwane przez wbudowany updater |
 
 Nie ma trybów uruchamiania menedżera plików ani panelu.
@@ -184,17 +196,13 @@ Nieznane klucze ustawień są zachowywane przy zapisie, nieprawidłowy JSON jest
 
 ### Katalog widżetów
 
-Wbudowany katalog jest generowany z `crates/opentaskbar-app/src/widgets/registry.rs` i zawiera 43 karty: Czas i Pogoda (Zegar i Data, Prayer, Pogoda, Postęp dnia, Stoper, Odliczanie), System i Sprzęt (Statystyki systemu, Prędkość sieci, Bateria, Bateria Bluetooth, Pamięć), Limity AI (Claude, Codex, OpenCode, Copilot, DeepSeek, Ollama, Kimi, OpenRouter, Cursor), Multimedia i Sterowanie (Multimedia, Dźwięk, Szybkie ustawienia, Układ klawiatury), Produktywność (Skupienie, Zrzut ekranu, Quick Notes, Todo, File Drop, Historia schowka, Email), Finanse (Waluty, Krypto, Giełda) i Deweloper (Git Status, GitHub Activity, Resend, Linear, Supabase, GitHub Notifications, GitHub Activity, GitHub Overview, LeetCode). Folder Stacks i App Groups to pomocnicy tylko dla doku, a nie karty katalogu; Pokaż pulpit to akcja powłoki bez chipa doku. Własne widżety działają jako osobne procesy lokalne i są dodawane do katalogu dynamicznie.
+Wbudowany katalog jest generowany z `crates/opentaskbar-widgets-ui/src/registry.rs` i zawiera 62 widżety katalogowe (łącznie 65, w tym Folder Stacks, App Groups i akcję powłoki Pokaż pulpit). Własne widżety działają jako osobne procesy lokalne i są dynamicznie dodawane do katalogu.
 
 ### Układ kodu
 
-| Crate | Odpowiedzialność |
-| :--- | :--- |
-| `opentaskbar-core` | Schemat ustawień, i18n (15 katalogów), ścieżki, logowanie, logika deterministyczna |
-| `opentaskbar-shell` | Dziennik paska zadań, rezerwacja AppBar, repozycjonowanie flyoutów, watchdog |
-| `opentaskbar-app` | Dok DirectComposition i UI Ustawień GPUI, katalog widżetów, warstwa platformy Win32 |
+Workspace obejmuje `opentaskbar-core`, `opentaskbar-design`, `opentaskbar-shell`, `opentaskbar-settings`, `opentaskbar-ui`, `opentaskbar-widgets-ui`, `opentaskbar-platform`, `opentaskbar-widgets`, `opentaskbar-app` i `tools/xtask`.
 
-Dołączone zasoby znajdują się w `resources/fonts/`, `resources/assets/` i `resources/themes/`; korzeń zawiera także `packaging/msix/`, `scripts/`, `tests/reference/locales/` i `tools/watchdog/`. Przewodniki użytkownika znajdują się w `docs/guides/`, notatki inżynieryjne w `docs/development/`. CI znajduje się w `.github/workflows/`: `ci.yml` (fmt, clippy, testy, budowanie wydania), `rust-ci.yml` (watchdog/x86 i bramki locale) i `release.yml` (pakowanie z atestacją SLSA i opcjonalnym skanowaniem VirusTotal).
+Dołączone zasoby znajdują się w `resources/fonts/`, `resources/assets/` i `resources/themes/`; korzeń zawiera także `packaging/msix/`, i `tools/watchdog/`. Przewodniki użytkownika znajdują się w `docs/guides/`, notatki inżynieryjne w `docs/development/`. CI znajduje się w `.github/workflows/`: `ci.yml` (fmt, clippy, testy, kompilacja debug, kontrola x86, MSRV, polityka zależności, bramki źródłowe i locale) i `release.yml` (pakowanie z atestacją SLSA i opcjonalnym skanowaniem VirusTotal).
 
 ### Flagi funkcji
 

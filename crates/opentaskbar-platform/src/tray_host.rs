@@ -15,16 +15,10 @@
 //! bu biçimlerin hepsini kabul eder; yeni pinler de host başlangıcında registry
 //! anlık görüntüsü üzerinden çözümlenir.
 //!
-//! `start_host()` Explorer'ın `Shell_TrayWnd` penceresine dokunmaz; yalnızca
-//! dock'a sabitlenmiş uygulamalar için ikinci bir `Shell_NotifyIcon` ikonu
-//! açan `tray_icon_host` üzerinden gerçek host'u yönetir.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::filter_map_next,
     clippy::map_unwrap_or,
@@ -640,44 +634,6 @@ pub fn resolve_pin_path(key: &str) -> Option<String> {
         .map(|icon| icon.executable_path.clone())
 }
 
-/// Host'un gerçekten host edebileceği exe yollarını üretir: anahtarları registry
-/// üzerinden çözümler, çözümlenemeyen (AppsFolder/packaged) spec'leri ayıklar.
-pub fn resolve_pinned_executables(pins: &[String]) -> Vec<String> {
-    let icons = enumerate_tray_icons();
-    let mut paths = Vec::new();
-    for pin in pins {
-        let pin = pin.trim();
-        if pin.is_empty() {
-            continue;
-        }
-        if let Some(icon) = icons.iter().find(|icon| matches_pin(icon, pin)) {
-            let path = icon.executable_path.clone();
-            if !paths
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(&path))
-            {
-                paths.push(path);
-            }
-        } else if !pin.starts_with("guid:")
-            && !pin.starts_with("path:")
-            && !pin.starts_with("uid:")
-            && Path::new(pin)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        {
-            // Registry anlık görüntüsünde olmayan ham exe yolu: ikinci ikon
-            // doğrudan bu dosyadan çıkarılabilir.
-            if !paths
-                .iter()
-                .any(|existing: &String| existing.eq_ignore_ascii_case(pin))
-            {
-                paths.push(pin.to_owned());
-            }
-        }
-    }
-    paths
-}
-
 /// İpucundaki ilk anlamlı satırı alır, bidi kontrol karakterlerini temizler.
 fn clean_title(raw: Option<&str>, path: &str) -> String {
     if let Some(title) = raw.and_then(|text| {
@@ -685,15 +641,13 @@ fn clean_title(raw: Option<&str>, path: &str) -> String {
             .find(|line| {
                 !line
                     .trim_matches(|c: char| {
-                        c.is_whitespace()
-                            || matches!(c, '\u{202a}' | '\u{202c}' | '\u{200e}' | '\u{200f}')
+                        c.is_whitespace() || opentaskbar_core::text::is_bidi_control(c)
                     })
                     .is_empty()
             })
             .map(|line| {
                 line.trim_matches(|c: char| {
-                    c.is_whitespace()
-                        || matches!(c, '\u{202a}' | '\u{202c}' | '\u{200e}' | '\u{200f}')
+                    c.is_whitespace() || opentaskbar_core::text::is_bidi_control(c)
                 })
                 .to_owned()
             })
@@ -705,7 +659,7 @@ fn clean_title(raw: Option<&str>, path: &str) -> String {
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| loc::t("TrayFallbackAppName"))
+        .unwrap_or_else(|| loc::t(loc::Key::TrayFallbackAppName).to_owned())
 }
 
 /// `NotifyIconSettings` kayıtlarından çalışan/çalışmayan tüm arka plan ikonlarını okur.
@@ -824,39 +778,6 @@ fn merge_registry_icon(
             icons.push(icon);
         }
     }
-}
-
-/// Resolves a pin list to hostable executables. Callers normally pass the
-/// registry-resolved list, but if that came back empty we still read the saved
-/// settings so raw paths pinned this session are hosted on the next start.
-fn host_targets(pin_keys: &[String]) -> Vec<String> {
-    if !pin_keys.is_empty() {
-        return resolve_pinned_executables(pin_keys);
-    }
-    let settings =
-        opentaskbar_core::settings::load_from(&opentaskbar_core::settings::settings_path());
-    resolve_pinned_executables(&settings.user_pinned_background_apps)
-}
-
-/// Starts (or reconciles) real `Shell_NotifyIcon` hosting for the given pin
-/// keys. Raw exe paths, legacy `guid:` / `path:` keys and `path:...|uid` are all
-/// resolved against the registry snapshot before reaching the host. Explorer's
-/// tray is left untouched; only dock-pinned apps get a second icon.
-pub fn start_host(pin_keys: &[String]) -> bool {
-    let executables = host_targets(pin_keys);
-    super::tray_icon_host::start(&executables)
-}
-
-/// Updates the hosted icon set in place (adds/removes individual icons) without
-/// restarting the host thread.
-pub fn reconcile_host(pin_keys: &[String]) {
-    let executables = host_targets(pin_keys);
-    super::tray_icon_host::reconcile(&executables);
-}
-
-/// Removes all hosted icons and stops the host thread.
-pub fn stop_host() {
-    super::tray_icon_host::stop();
 }
 
 #[cfg(test)]

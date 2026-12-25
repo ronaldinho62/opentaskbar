@@ -14,13 +14,10 @@
 //! A genuine cloak also clears the shell's anchored flag instead of relying on
 //! the worker liveness monitor alone. Foreground changes never create the grace
 //! stamp, so Alt+Tab / dock activation cannot fake a "Start just closed" signal.
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::ref_as_ptr)]
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(
     clippy::fn_params_excessive_bools,
     clippy::map_unwrap_or,
@@ -41,8 +38,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible,
+    EnumWindows, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible,
 };
 
 use opentaskbar_core::log;
@@ -89,6 +86,8 @@ enum HostKind {
 
 #[derive(Default)]
 struct SearchInner {
+    owner: usize,
+    input_host: usize,
     is_open: bool,
     closed_at: Option<Instant>,
     pressed_at: Option<Instant>,
@@ -96,6 +95,8 @@ struct SearchInner {
 }
 
 static SEARCH_STATE: Mutex<SearchInner> = Mutex::new(SearchInner {
+    owner: 0,
+    input_host: 0,
     is_open: false,
     closed_at: None,
     pressed_at: None,
@@ -154,10 +155,16 @@ static FOREGROUND_HOOK: AtomicIsize = AtomicIsize::new(0);
 static INSTALL: Mutex<()> = Mutex::new(());
 type OpenedCallback = fn(usize, usize) -> bool;
 static ON_OPENED: Mutex<Option<OpenedCallback>> = Mutex::new(None);
-/// State-change subscriber for the dock wake path (WS-D): `(menu just opened,
+/// State-change subscriber for the dock wake path: `(menu just opened,
 /// Start HWND)` on a fresh open, `(menu closed, 0)` on a genuine dismissal.
 type StateChangedCallback = fn(bool, usize);
 static ON_STATE_CHANGED: Mutex<Option<StateChangedCallback>> = Mutex::new(None);
+static ON_FOREGROUND: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Reuse the shell foreground hook. The UI re-reads the current HWND on delivery.
+pub fn on_foreground(callback: fn()) {
+    ON_FOREGROUND.get_or_init(|| callback);
+}
 /// One notification per HWND in an open session. Foreground and uncloak can
 /// arrive in either order, including more than 100 ms apart.
 static LAST_OPENED_NOTIFY: Mutex<Option<usize>> = Mutex::new(None);
@@ -360,14 +367,6 @@ fn host_kind_for_pid(pid: u32) -> HostKind {
 
 /// True when `pid` belongs to a Start / Shell overlay process.
 pub fn is_shell_overlay_host_pid(pid: u32) -> bool {
-    matches!(
-        host_kind_for_pid(pid),
-        HostKind::StartExperience | HostKind::ShellExperience
-    )
-}
-
-/// True when `pid` belongs to a Start or Shell Experience host.
-pub fn is_start_host_pid(pid: u32) -> bool {
     matches!(
         host_kind_for_pid(pid),
         HostKind::StartExperience | HostKind::ShellExperience
@@ -689,7 +688,7 @@ pub fn on_opened(cb: fn(usize, usize) -> bool) {
 
 /// Registers the callback fired when the cached Start-menu open state changes:
 /// `(true, Start HWND)` on a fresh open, `(false, 0)` on a genuine close. Used
-/// by the dock to wake hidden docks immediately on Start open/close (WS-D),
+/// by the dock to wake hidden docks immediately on Start open/close ,
 /// including when an elevated fullscreen app's UIPI block keeps the low-level
 /// keyboard hook from ever delivering the Win tap.
 pub fn on_state_changed(cb: fn(bool, usize)) {
@@ -770,13 +769,16 @@ unsafe extern "system" fn on_cloak_event(
         }
         if is_search_menu_process(hwnd) {
             if event_type == EVENT_OBJECT_UNCLOAKED {
-                if let Ok(mut state) = SEARCH_STATE.lock() {
+                if let Ok(mut state) = SEARCH_STATE.lock()
+                    && (state.input_host == 0 || state.input_host == hwnd as usize)
+                {
                     state.is_open = true;
                     state.closed_at = None;
                     state.window = hwnd as usize;
                 }
             } else if event_type == EVENT_OBJECT_CLOAKED
                 && let Ok(mut state) = SEARCH_STATE.lock()
+                && state.window == hwnd as usize
             {
                 state.is_open = false;
                 state.closed_at = Some(Instant::now());
@@ -853,17 +855,29 @@ unsafe extern "system" fn on_foreground_event(
     if event_type != EVENT_SYSTEM_FOREGROUND || object_id != OBJID_WINDOW || hwnd.is_null() {
         return;
     }
-    if is_search_menu_process(hwnd) && is_on_screen(hwnd) {
-        if let Ok(mut state) = SEARCH_STATE.lock() {
+    // WinEvent delivery is asynchronous. Do not transfer a newer keyboard
+    // session back to an old host, or release it for an owned input popup.
+    // SAFETY: read-only USER queries, outside the state lock.
+    let (foreground, root) = unsafe { (GetForegroundWindow(), GetAncestor(hwnd, GA_ROOTOWNER)) };
+    let search = foreground == hwnd && is_search_menu_process(hwnd) && is_on_screen(hwnd);
+    if foreground == hwnd
+        && let Ok(mut state) = SEARCH_STATE.lock()
+    {
+        if search {
             state.is_open = true;
             state.closed_at = None;
             state.window = hwnd as usize;
+            state.input_host = hwnd as usize;
+        } else if state.input_host != 0 && root as usize != state.input_host {
+            // End the binding on focus transfer. A later native Win+S must
+            // never inherit the last dock's requested display.
+            state.input_host = 0;
+            state.owner = 0;
+            state.is_open = false;
         }
-    } else if let Ok(mut state) = SEARCH_STATE.lock()
-        && state.is_open
-        && opentaskbar_shell::flyout_reposition::find_search_window().is_none()
-    {
-        state.is_open = false;
+    }
+    if let Some(notify) = ON_FOREGROUND.get() {
+        notify();
     }
     let is_start = is_start_menu_process(hwnd) && is_on_screen(hwnd);
     if is_start {
@@ -972,7 +986,7 @@ pub fn on_foreground_changed(is_start_menu: bool) {
     }
 }
 
-/// Hook point for WS-C's dock activation handler (right-click / focus). Like a
+/// Hook point for The dock activation handler (right-click / focus). Like a
 /// foreground change, this is not a dismissal: it refreshes the cached flag
 /// without producing a false "Start just closed" grace signal. It uses only
 /// the cached HWND — no live `EnumWindows` scan on the UI thread.
@@ -1115,8 +1129,23 @@ pub fn search_window() -> usize {
     SEARCH_STATE.lock().map(|state| state.window).unwrap_or(0)
 }
 
+/// The native text field and IME belong to Windows. Keep just the dock
+/// that requested this session and the host receiving keyboard input.
+pub fn bind_search_owner(owner: usize) {
+    if let Ok(mut state) = SEARCH_STATE.lock() {
+        state.owner = owner;
+    }
+}
+
+pub fn search_host_for(owner: usize) -> Option<usize> {
+    let state = SEARCH_STATE.lock().ok()?;
+    (state.owner == owner && state.is_open && state.input_host != 0).then_some(state.input_host)
+}
+
 pub fn reset_search() {
     if let Ok(mut state) = SEARCH_STATE.lock() {
+        state.owner = 0;
+        state.input_host = 0;
         state.is_open = false;
         state.closed_at = None;
         state.pressed_at = None;

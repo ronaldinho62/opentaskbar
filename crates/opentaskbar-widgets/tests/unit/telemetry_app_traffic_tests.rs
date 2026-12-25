@@ -134,6 +134,34 @@ fn rows_are_busiest_first_and_limited() {
 }
 
 #[test]
+fn pre_resolved_identities_drive_the_same_accounting() {
+    let start = Instant::now();
+    let mut tracker = AppTrafficTracker::default();
+    tracker.update_with_identities(start, &[(4, 1_000, 100)], &[named(4)]);
+    tracker.update_with_identities(at(start, 2), &[(4, 5_000, 300)], &[named(4)]);
+    assert_eq!(
+        tracker.rows(TrafficWindow::Now, 5),
+        [row("Torrent", 2_000.0, 100.0)]
+    );
+}
+
+#[test]
+fn a_reused_pid_with_another_executable_starts_a_fresh_application() {
+    let start = Instant::now();
+    let mut tracker = AppTrafficTracker::default();
+    tracker.update_with_identities(start, &[(4, 100, 0)], &[named(4)]);
+    tracker.update_with_identities(at(start, 1), &[(4, 200, 0)], &[named(3)]);
+    assert_eq!(
+        tracker.rows(TrafficWindow::Now, 5),
+        [row("browser", 100.0, 0.0)]
+    );
+    assert_eq!(
+        tracker.rows(TrafficWindow::LastHour, 5),
+        [row("browser", 100.0, 0.0)]
+    );
+}
+
+#[test]
 fn process_names_drop_folders_and_the_exe_extension() {
     assert_eq!(
         process_name_from_path(r"C:\Program Files\App\Brave.exe"),
@@ -143,176 +171,53 @@ fn process_names_drop_folders_and_the_exe_extension() {
     assert_eq!(process_name_from_path("svchost"), "svchost");
 }
 
-fn process(pid: u32, name: &str, cpu_time: u64) -> ProcessSample {
-    ProcessSample {
-        pid,
-        created: 1,
+fn process(name: &str, cpu_time: u64) -> TopProcess {
+    TopProcess {
         name: name.to_owned(),
-        bytes: u64::from(pid) * 10,
+        exe_path: None,
+        bytes: 0,
         cpu_time,
+        gpu_percent: None,
+        pids: Vec::new(),
     }
 }
 
 #[test]
-fn apps_merge_their_processes_and_rank_by_value() {
-    let processes = [
-        process(1, "Brave", 0),
-        process(2, "Code", 0),
-        process(3, "Brave", 0),
-        process(5, "Idle", 0),
-    ];
-    let bytes = |members: &[&ProcessSample]| -> f64 {
-        members
-            .iter()
-            .filter(|p| p.name != "Idle")
-            .map(|p| p.bytes as f64)
-            .sum()
-    };
-    let ranked = rank_apps(&processes, 5, 1.0, bytes);
-    assert_eq!(ranked.len(), 2);
-    assert_eq!((ranked[0].name.as_str(), ranked[0].value), ("Brave", 40.0));
-    assert_eq!(ranked[0].pids, [1, 3]);
-    assert_eq!(ranked[1].name, "Code");
-    assert_eq!(rank_apps(&processes, 1, 1.0, bytes).len(), 1);
-}
-
-#[test]
-fn cpu_time_survives_exits_new_processes_and_pid_reuse() {
-    // Pid 2 exited since; pid 3 was reused by a process created later.
-    let previous = HashMap::from([((1, 1), 1_000), ((2, 1), 900), ((3, 0), 700)]);
-    let current = [
-        process(1, "Brave", 1_400),
-        process(3, "Brave", 100),
-        process(4, "New", 50),
-    ];
-    let time = cpu_time_since(&previous, &current);
-    assert_eq!(time, HashMap::from([(1, 400), (3, 100), (4, 50)]));
-
-    let cpu = CpuUsage {
-        time,
-        capacity: 2_000.0,
-    };
-    assert!((cpu.percent(&[1, 3]) - 25.0).abs() < 0.001);
-    assert!((cpu.watts(&[1, 3], 55.0) - 50.0).abs() < 0.001);
-}
-
-fn load(engine: &str, kind: &str, percent: f64) -> EngineLoad {
-    EngineLoad {
-        engine: engine.to_owned(),
-        kind: kind.to_owned(),
-        percent,
-    }
-}
-
-#[test]
-fn gpu_load_is_the_busiest_engine_and_power_follows_shader_load() {
-    let nvidia = "0x00000000_0x00014594";
-    let counters = UsageCounters {
-        engines: HashMap::from([
-            (
-                1,
-                vec![
-                    load("0x00000000_0x00014594_phys_0_eng_0", "3D", 30.0),
-                    load("0x00000000_0x00014594_phys_0_eng_6", "VideoEncode", 10.0),
-                ],
-            ),
-            (
-                2,
-                vec![load("0x00000000_0x00014594_phys_0_eng_0", "3D", 20.0)],
-            ),
-            // Same engine index, but on the integrated GPU the NVIDIA meter does not cover.
-            (
-                3,
-                vec![load("0x00000000_0x00017979_phys_0_eng_0", "3D", 90.0)],
-            ),
-        ]),
-        gpu_memory: HashMap::from([(1, 100.0), (2, 50.0)]),
-        cpu_watts: None,
-        gpu_power: Some((200.0, vec![nvidia.to_owned()])),
-    };
-    assert!((counters.gpu_percent(&[1, 2]) - 50.0).abs() < 0.001);
-    assert!((counters.gpu_bytes(&[1, 2, 9]) - 150.0).abs() < 0.001);
-    // Half loaded: half the board power belongs to the applications.
-    assert!((counters.gpu_watts(&[1]) - 60.0).abs() < 0.001);
-    assert!(counters.gpu_watts(&[3]).abs() < 0.001);
-    assert!(UsageCounters::default().gpu_watts(&[1]).abs() < 0.001);
-}
-
-#[test]
-fn gpu_instances_split_into_pid_and_adapter() {
+fn cpu_ranking_breaks_ties_by_name_before_truncation() {
+    let previous = HashMap::from([("B".to_owned(), 0), ("A".to_owned(), 0)]);
+    let current = [process("B", 10), process("A", 10)];
     assert_eq!(
-        split_gpu_instance("pid_1234_luid_0x0_0x1_phys_0"),
-        Some((1234, "0x0_0x1_phys_0"))
+        rank_processes_by_cpu(&previous, &current, 100, 1, 1),
+        [(1, 10.0)]
     );
-    assert_eq!(split_gpu_instance("luid_0x0_0x1_phys_0"), None);
-    assert_eq!(split_gpu_instance("pid_x_luid_0x0"), None);
 }
 
 #[test]
-fn cpu_power_prefers_core_meters_over_the_package() {
-    let reading = |name: &str, milliwatts: f64| (name.to_owned(), milliwatts);
-    let package = reading("RAPL_Package0_PKG", 107_000.0);
-    assert_eq!(
-        cpu_core_watts(&[
-            package.clone(),
-            reading("RAPL_Package0_Core0_CORE", 4_000.0),
-            reading("RAPL_Package0_Core1_CORE", 3_000.0),
-        ]),
-        Some(7.0)
-    );
-    assert_eq!(
-        cpu_core_watts(&[package.clone(), reading("RAPL_Package0_PP0", 60_000.0)]),
-        Some(60.0)
-    );
-    assert_eq!(cpu_core_watts(&[package]), Some(107.0));
-    assert_eq!(cpu_core_watts(&[]), None);
-}
-
-#[test]
-fn process_list_parsing_rejects_truncated_entries() {
-    assert_eq!(parse_process_list(&[], 0), []);
-    assert_eq!(parse_process_list(&[0u8; 100], 0), []);
-}
-
-#[test]
-fn process_list_contains_this_process() {
-    let pid = std::process::id();
-    let this = sample_processes()
+fn cpu_ranking_uses_deltas_and_skips_new_or_shrunk_processes() {
+    let previous: HashMap<String, u64> = [("Chrome", 1_000), ("Code", 500), ("Exited", 900)]
         .into_iter()
-        .find(|process| process.pid == pid)
-        .expect("the test process is running");
-    let path = process_image_path(pid).expect("own image path");
-    assert_eq!(this.name, process_name_from_path(&path));
-    assert!(this.bytes > 0);
-}
-
-/// Prints live readings to compare with Task Manager and nvidia-smi.
-#[test]
-#[ignore = "manual check against live hardware"]
-fn print_live_usage() {
-    let mut sampler = UsageSampler::default();
-    sampler.open_counters();
-    sampler.sweep();
-    std::thread::sleep(Duration::from_secs(2));
-    let started = Instant::now();
-    let sweep = sampler.sweep();
-    println!("sweep {:?}", started.elapsed());
-    let counters = sampler.read_counters();
-    println!("sweep + counters {:?}", started.elapsed());
-    let cpu = sweep.cpu.expect("second sweep");
-    let pids = |members: &[&ProcessSample]| members.iter().map(|p| p.pid).collect::<Vec<_>>();
-    let print = |title: &str, value: &dyn Fn(&[u32]) -> f64| {
-        println!("{title}");
-        for app in rank_apps(&sweep.processes, 6, 0.01, |m| value(&pids(m))) {
-            println!("  {:28} {:.2}", app.name, app.value);
-        }
-    };
-    println!("{:?} {:?}", counters.cpu_watts, counters.gpu_power);
-    print("CPU %", &|pids| cpu.percent(pids));
-    print("CPU W", &|pids| {
-        cpu.watts(pids, counters.cpu_watts.unwrap_or(0.0))
-    });
-    print("GPU %", &|pids| counters.gpu_percent(pids));
-    print("GPU W", &|pids| counters.gpu_watts(pids));
-    print("VRAM MB", &|pids| counters.gpu_bytes(pids) / 1_048_576.0);
+        .map(|(name, time)| (name.to_owned(), time))
+        .collect();
+    let current = [
+        process("Chrome", 1_000 + 400),
+        process("Code", 500 + 100),
+        process("Exited", 100),
+        process("New", 5_000),
+        process("Idle", 0),
+    ];
+    // 1 000 units of wall time on 2 logical CPUs = 2 000 units of capacity.
+    let ranked = rank_processes_by_cpu(&previous, &current, 1_000, 2, 5);
+    assert_eq!(ranked.len(), 2);
+    assert_eq!(ranked[0].0, 0);
+    assert!((ranked[0].1 - 20.0).abs() < 0.01);
+    assert_eq!(ranked[1].0, 1);
+    assert!((ranked[1].1 - 5.0).abs() < 0.01);
+    assert_eq!(
+        rank_processes_by_cpu(&previous, &current, 1_000, 2, 1).len(),
+        1
+    );
+    assert_eq!(
+        rank_processes_by_cpu(&previous, &current, 0, 2, 5),
+        Vec::new()
+    );
 }

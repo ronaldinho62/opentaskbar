@@ -534,6 +534,33 @@ fn controller_optimistic_updates_and_write_coalescing() {
 }
 
 #[test]
+fn stepping_a_missing_monitor_id_writes_nothing() {
+    let backend = Arc::new(MockBrightnessBackend::new(vec![mon(
+        "monitor-1",
+        "Display",
+        r"\\.\DISPLAY1",
+        true,
+        false,
+        50,
+        BrightnessSource::ExternalDdcCi,
+    )]));
+    let controller = BrightnessController::with_backend(backend, Duration::ZERO);
+    controller.refresh_async(true, None);
+    assert!(wait_until(Duration::from_secs(2), || controller
+        .snapshot()
+        .initialized));
+
+    assert_eq!(controller.step_monitor_brightness("gone", 10, false), None);
+    assert_eq!(controller.snapshot().monitors[0].level, 50);
+    assert_eq!(
+        controller.step_monitor_brightness("monitor-1", 10, false),
+        Some(60)
+    );
+    // Untargeted chip and island steps keep their fallback.
+    assert_eq!(controller.step_brightness(Some("gone"), 5, false), Some(65));
+}
+
+#[test]
 fn controller_echo_suppression_preserves_optimistic_level_until_forced_refresh() {
     let backend = Arc::new(MockBrightnessBackend::new(vec![mon(
         r"\\.\display1",
@@ -657,4 +684,35 @@ fn controller_respects_cooldown_and_debounces_display_change_bursts() {
     assert_eq!(backend.enumerate_count(), 2);
 
     controller.shutdown();
+}
+
+#[test]
+fn cached_service_reconnects_only_after_a_failed_operation() {
+    let mut slot: Option<u32> = None;
+    let connects = std::cell::Cell::new(0);
+    let connect = || {
+        connects.set(connects.get() + 1);
+        Ok::<u32, &'static str>(connects.get())
+    };
+    // Consecutive successful operations reuse one connection.
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id * 2)),
+        Ok(2)
+    );
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id * 2)),
+        Ok(2)
+    );
+    assert_eq!(connects.get(), 1);
+    // A failed operation discards it, so the next one reconnects.
+    assert_eq!(
+        with_cached(&mut slot, connect, |_| Err::<(), &'static str>("broken")),
+        Err("broken")
+    );
+    assert!(slot.is_none());
+    assert_eq!(
+        with_cached(&mut slot, connect, |id| Ok::<_, &'static str>(*id)),
+        Ok(2)
+    );
+    assert_eq!(connects.get(), 2);
 }

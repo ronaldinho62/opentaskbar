@@ -15,6 +15,9 @@
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+};
 use windows_sys::Win32::UI::Shell::{APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
@@ -56,30 +59,73 @@ pub const fn abe_edge(edge: u32) -> u32 {
     edge & 0x03
 }
 
-/// Pins a shell-resolved `QUERYPOS` rectangle to the requested edge while
-/// preserving the thickness Explorer granted. Used between QUERYPOS and SETPOS.
+/// Pins a shell-resolved `QUERYPOS` rectangle to the requested monitor edge
+/// while preserving the thickness Explorer granted, bounded by the requested
+/// thickness. `ABM_QUERYPOS` may return a rectangle from a previous monitor
+/// reservation during a display or primary-monitor transition. Keeping its
+/// cross-axis coordinates in that case can apply `ABM_SETPOS` to the wrong
+/// display and leave the visible Dock separated from the maximized work area.
+/// Used between `QUERYPOS` and `SETPOS`.
 #[must_use]
 pub fn pin_rect_to_edge(mut rect: RECT, edge: u32, requested: RECT) -> RECT {
+    let requested_width = (requested.right - requested.left).max(0);
+    let requested_height = (requested.bottom - requested.top).max(0);
+    let query_width = (rect.right - rect.left).max(0);
+    let query_height = (rect.bottom - rect.top).max(0);
+    let width = query_width.min(requested_width);
+    let height = query_height.min(requested_height);
+    // Preserve the shell's clipping by other AppBars when it overlaps this
+    // monitor, and discard stale cross-axis coordinates from another display.
+    let (left, right) = if rect.right > requested.left && rect.left < requested.right {
+        (
+            rect.left.max(requested.left),
+            rect.right.min(requested.right),
+        )
+    } else {
+        (requested.left, requested.right)
+    };
+    let (top, bottom) = if rect.bottom > requested.top && rect.top < requested.bottom {
+        (
+            rect.top.max(requested.top),
+            rect.bottom.min(requested.bottom),
+        )
+    } else {
+        (requested.top, requested.bottom)
+    };
     match abe_edge(edge) {
         ABE_LEFT => {
-            let width = (rect.right - rect.left).max(0);
-            rect.right = requested.left + width;
             rect.left = requested.left;
+            rect.right = requested.left + width;
+            rect.top = top;
+            rect.bottom = bottom;
         }
         ABE_RIGHT => {
-            let width = (rect.right - rect.left).max(0);
             rect.left = requested.right - width;
             rect.right = requested.right;
+            rect.top = top;
+            rect.bottom = bottom;
         }
         ABE_TOP => {
-            let top = rect.top.max(requested.top);
-            rect.bottom = top + (rect.bottom - rect.top).max(0);
+            let top = if rect.top >= requested.top && rect.top < requested.bottom {
+                rect.top
+            } else {
+                requested.top
+            };
+            rect.bottom = (top + height).min(requested.bottom);
             rect.top = top;
+            rect.left = left;
+            rect.right = right;
         }
         ABE_BOTTOM => {
-            let bottom = rect.bottom.min(requested.bottom);
-            rect.top = bottom - (rect.bottom - rect.top).max(0);
+            let bottom = if rect.bottom > requested.top && rect.bottom <= requested.bottom {
+                rect.bottom
+            } else {
+                requested.bottom
+            };
+            rect.top = (bottom - height).max(requested.top);
             rect.bottom = bottom;
+            rect.left = left;
+            rect.right = right;
         }
         _ => {}
     }
@@ -389,6 +435,23 @@ pub fn set_and_verify_state(state: u32, reason: &str) -> bool {
     verified
 }
 
+fn log_reservation_rects(
+    reason: &str,
+    requested: RECT,
+    queried: RECT,
+    submitted: RECT,
+    committed: Option<RECT>,
+) {
+    let coordinates = |rect: RECT| (rect.left, rect.top, rect.right, rect.bottom);
+    log::debug(format!(
+        "AppBarReservation reason={reason} requested={:?} queried={:?} submitted={:?} committed={:?}",
+        coordinates(requested),
+        coordinates(queried),
+        coordinates(submitted),
+        committed.map(coordinates),
+    ));
+}
+
 /// Runs the two-step reservation protocol and returns the rectangle Explorer
 /// actually assigned. `pin_edge = true` pins the QUERYPOS result to the
 /// requested edge before SETPOS (the reference `PositionAdjustment` callback).
@@ -408,12 +471,17 @@ pub fn set_position(
             "AppBarQueryPosFailed",
             &[("reason", reason.to_owned()), ("edge", edge.to_string())],
         );
+        return None;
     }
+    let queried = data.rc;
     if pin_edge {
         data.rc = pin_rect_to_edge(data.rc, edge, requested);
     }
+    let submitted = data.rc;
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
-    (committed != 0).then_some(data.rc)
+    let assigned = (committed != 0).then_some(data.rc);
+    log_reservation_rects(reason, requested, queried, submitted, assigned);
+    assigned
 }
 
 /// Edge-pinning wrapper used for the secondary dock shelf and vertical docks.
@@ -425,6 +493,18 @@ pub fn set_position_pinned(hwnd: usize, edge: u32, requested: RECT, reason: &str
 /// hidden taskbar or auto-hide slop) so the final work-area bottom lands at
 /// `requested.top` without double-stacking on top of a hidden taskbar.
 pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> Option<RECT> {
+    // QUERYPOS can return coordinates belonging to an old display during a
+    // topology change. Its bottom edge is meaningful only on the requested
+    // monitor; otherwise SETPOS could reserve a strip on the wrong display.
+    // SAFETY: the input rect and output MONITORINFO are valid local values.
+    let monitor = unsafe { MonitorFromRect(&raw const requested, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if monitor.is_null() || unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
     let mut data = create_data(hwnd);
     data.uEdge = ABE_BOTTOM;
     data.rc = requested;
@@ -436,16 +516,32 @@ pub fn set_position_bottom_exact(hwnd: usize, requested: RECT, reason: &str) -> 
                 ("edge", ABE_BOTTOM.to_string()),
             ],
         );
+        return None;
     }
-    let bottom = data.rc.bottom.min(requested.bottom);
+    let query = data.rc;
+    if query.right <= info.rcMonitor.left
+        || query.left >= info.rcMonitor.right
+        || query.bottom <= info.rcMonitor.top
+        || query.bottom > info.rcMonitor.bottom
+    {
+        log::event(
+            "AppBarQueryMonitorChanged",
+            &[("reason", reason.to_owned())],
+        );
+        return None;
+    }
+    let bottom = query.bottom.min(requested.bottom);
     data.rc = bottom_delta_rect(data.rc, requested).unwrap_or(RECT {
         left: requested.left,
         top: bottom,
         right: requested.right,
         bottom,
     });
+    let submitted = data.rc;
     let committed = send(ABM_SETPOS, &mut data, &format!("{reason}/SETPOS"));
-    (committed != 0).then_some(data.rc)
+    let assigned = (committed != 0).then_some(data.rc);
+    log_reservation_rects(reason, requested, query, submitted, assigned);
+    assigned
 }
 
 pub fn register(hwnd: usize, callback_message: u32, reason: &str) -> usize {

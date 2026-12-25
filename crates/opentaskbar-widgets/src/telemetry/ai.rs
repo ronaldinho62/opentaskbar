@@ -1,10 +1,8 @@
-// Legacy Win32/DirectComposition/GPUI FFI glue; new unsafe blocks must carry SAFETY comments.
 #![allow(clippy::borrow_as_ptr, clippy::undocumented_unsafe_blocks)]
 // Best-effort filesystem/registration cleanup; failures are intentionally ignored.
 #![allow(clippy::let_underscore_must_use, clippy::let_underscore_untyped)]
 // Legacy paths assume invariants established by the caller; migration tracked separately.
 #![allow(clippy::expect_used)]
-// Legacy lint debt in this module; new code must satisfy the workspace lints.
 #![allow(clippy::map_unwrap_or, clippy::redundant_closure_for_method_calls)]
 use crate::telemetry::*;
 
@@ -173,7 +171,7 @@ pub fn ai_local_credential_source_hint(provider_id: &str) -> &'static str {
         }
         Some("aiusage_codex") => "~/.codex/auth.json and the CODEX_API_KEY environment variable",
         Some("aiusage_opencode") => {
-            "~/.opencode/auth.json and the OPENCODE_GO_API_KEY / OPENCODE_API_KEY environment variables"
+            "OPENCODE_AUTH_CONTENT, XDG_DATA_HOME/opencode/auth.json, ~/.opencode/auth.json, ~/.local/share/opencode/auth.json, %LOCALAPPDATA%\\opencode\\auth.json, and the OPENCODE_GO_API_KEY / OPENCODE_API_KEY / OPENCODE_ZEN_API_KEY environment variables"
         }
         Some("aiusage_copilot") => {
             "the GitHub Copilot app data, the GitHub CLI hosts file and `gh auth token`, and the GITHUB_TOKEN / GH_TOKEN environment variables"
@@ -383,10 +381,7 @@ pub fn ai_reset_blink_enabled(settings: &DockSettings, provider: &str) -> bool {
     provider_flag(settings, AI_RESET_BLINK_SETTING, provider)
 }
 
-/// Convert a provider's consumed quota into the remaining presentation ratio.
-pub fn remaining_quota_ratio(used: f32) -> f32 {
-    (1.0 - used).clamp(0.0, 1.0)
-}
+pub use opentaskbar_core::remaining_quota_ratio;
 
 /// Percent column beside the Claude/Codex quota bars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -518,6 +513,265 @@ impl AiUsageSnapshot {
 /// network), so one rejected request does not blank the chip.
 const AI_STALE_READINGS_TTL: Duration = Duration::from_mins(30);
 
+/// Automatic dock polling interval for AI usage providers (5 minutes).
+pub const AI_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Connected AI provider usage data is considered stale once it has not refreshed
+/// within 2× [`AI_REFRESH_INTERVAL`] (10 minutes).
+pub const AI_ACCOUNT_STALE_THRESHOLD: Duration = Duration::from_secs(600);
+
+const AI_REFRESH_STATE_FILE_NAME: &str = "ai-refresh-state.json";
+const MAX_AI_REFRESH_STATE_BYTES: u64 = 64 * 1024;
+
+/// Visual state of the robot icon in an AI provider's Account row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiAccountRobotState {
+    /// Connected and usage data refreshed within [`AI_ACCOUNT_STALE_THRESHOLD`].
+    Awake,
+    /// Not connected, signed out, or no credential configured.
+    Sleeping,
+    /// Connected, but usage data has not refreshed recently (stale) or is refreshing.
+    Thinking,
+}
+
+/// Non-secret persisted freshness metadata for one AI provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiProviderRefreshRecord {
+    /// Unix timestamp (ms) of the last successful data/usage refresh.
+    pub refreshed_at_unix_ms: i64,
+    /// Non-secret credential source tag active when the refresh succeeded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+}
+
+/// Stable non-secret tag for an [`AiAuthSource`], used to avoid reusing freshness
+/// across a credential source change.
+#[must_use]
+pub const fn ai_auth_source_tag(source: AiAuthSource) -> &'static str {
+    match source {
+        AiAuthSource::None => "",
+        AiAuthSource::Env => "env",
+        AiAuthSource::Dpapi => "dpapi",
+        AiAuthSource::CliFile => "cli",
+        AiAuthSource::GhKeyring => "gh",
+        AiAuthSource::CursorPkce => "pkce",
+    }
+}
+
+/// Maps a provider's connection state, in-flight refresh flag, and last successful
+/// usage refresh timestamp (Unix ms) to the account-row robot icon state.
+///
+/// - Disconnected (`!connected`) -> [`AiAccountRobotState::Sleeping`]
+/// - Connected and actively refreshing -> [`AiAccountRobotState::Thinking`]
+/// - Connected with a refresh strictly newer than `stale_threshold` -> [`AiAccountRobotState::Awake`]
+/// - Connected with no recorded refresh or age `>= stale_threshold` -> [`AiAccountRobotState::Thinking`]
+#[must_use]
+pub fn ai_account_robot_state(
+    connected: bool,
+    refreshing: bool,
+    last_refresh_unix_ms: Option<i64>,
+    now_unix_ms: i64,
+    stale_threshold: Duration,
+) -> AiAccountRobotState {
+    if !connected {
+        return AiAccountRobotState::Sleeping;
+    }
+    if refreshing {
+        return AiAccountRobotState::Thinking;
+    }
+    let Some(refreshed_at) = last_refresh_unix_ms.filter(|&ms| ms > 0) else {
+        return AiAccountRobotState::Thinking;
+    };
+    let threshold_ms = i64::try_from(stale_threshold.as_millis()).unwrap_or(i64::MAX);
+    let age_ms = now_unix_ms.saturating_sub(refreshed_at).max(0);
+    if age_ms < threshold_ms {
+        AiAccountRobotState::Awake
+    } else {
+        AiAccountRobotState::Thinking
+    }
+}
+
+/// Resolves the account-row robot state for `provider_id` from a credential probe and
+/// the persisted refresh records map.
+#[must_use]
+pub fn ai_provider_robot_state_from_records<S: std::hash::BuildHasher>(
+    provider_id: &str,
+    probe: &AiAuthProbe,
+    refreshing: bool,
+    records: &HashMap<String, AiProviderRefreshRecord, S>,
+    now_unix_ms: i64,
+) -> AiAccountRobotState {
+    let connected = probe.has_token || probe.env_override;
+    let last_refresh = canonical_ai_provider_id(provider_id).and_then(|canonical| {
+        let record = records.get(canonical)?;
+        let expected_source = ai_auth_source_tag(probe.source);
+        if !record.source.is_empty()
+            && !expected_source.is_empty()
+            && record.source != expected_source
+        {
+            return None;
+        }
+        Some(record.refreshed_at_unix_ms)
+    });
+    ai_account_robot_state(
+        connected,
+        refreshing,
+        last_refresh,
+        now_unix_ms,
+        AI_ACCOUNT_STALE_THRESHOLD,
+    )
+}
+
+fn ai_refresh_state_path() -> PathBuf {
+    opentaskbar_core::paths::shared_app_data_dir().join(AI_REFRESH_STATE_FILE_NAME)
+}
+
+fn ai_refresh_state_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+type PersistedAiRefreshCache = (SystemTime, u64, HashMap<String, AiProviderRefreshRecord>);
+
+fn ai_refresh_state_read_cache() -> &'static Mutex<Option<PersistedAiRefreshCache>> {
+    static CACHE: OnceLock<Mutex<Option<PersistedAiRefreshCache>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Loads persisted non-secret AI refresh records from `path`. Missing, oversized, or
+/// malformed files safely return an empty map.
+#[must_use]
+pub fn load_ai_refresh_records_from(path: &Path) -> HashMap<String, AiProviderRefreshRecord> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return HashMap::new();
+    };
+    if meta.len() == 0 || meta.len() > MAX_AI_REFRESH_STATE_BYTES {
+        return HashMap::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, AiProviderRefreshRecord>>(&raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(key, record)| {
+            let canonical = canonical_ai_provider_id(&key)?;
+            (record.refreshed_at_unix_ms > 0).then(|| (canonical.to_owned(), record))
+        })
+        .collect()
+}
+
+/// Atomically writes non-secret AI refresh records to `path`.
+pub fn save_ai_refresh_records_to<S: std::hash::BuildHasher>(
+    path: &Path,
+    records: &HashMap<String, AiProviderRefreshRecord, S>,
+) -> bool {
+    let Ok(body) = serde_json::to_string(records) else {
+        return false;
+    };
+    if std::fs::create_dir_all(secret_parent(path)).is_err() {
+        return false;
+    }
+    let tmp = guid_tmp_path(path);
+    let saved = std::fs::write(&tmp, body)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_ok();
+    if !saved {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved
+}
+
+/// Reads the cross-process AI provider refresh records, reusing an mtime+size cache
+/// so unchanged files do not get re-parsed on UI renders.
+#[must_use]
+pub fn ai_provider_refresh_records() -> HashMap<String, AiProviderRefreshRecord> {
+    let path = ai_refresh_state_path();
+    let Ok(meta) = std::fs::metadata(&path) else {
+        if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+            *guard = None;
+        }
+        return HashMap::new();
+    };
+    if meta.len() == 0 || meta.len() > MAX_AI_REFRESH_STATE_BYTES {
+        return HashMap::new();
+    }
+    let stamp = (meta.modified().unwrap_or(UNIX_EPOCH), meta.len());
+    {
+        let guard = ai_refresh_state_read_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, len, records)) = guard.as_ref()
+            && (*at, *len) == stamp
+        {
+            return records.clone();
+        }
+    }
+    let records = load_ai_refresh_records_from(&path);
+    if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+        *guard = Some((stamp.0, stamp.1, records.clone()));
+    }
+    records
+}
+
+fn invalidate_ai_refresh_read_cache() {
+    if let Ok(mut guard) = ai_refresh_state_read_cache().lock() {
+        *guard = None;
+    }
+}
+
+/// Records a successful data/usage refresh timestamp for `provider_id` so the separate
+/// Settings process reflects live freshness.
+pub fn record_ai_provider_refresh(provider_id: &str, now_unix_ms: i64) {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return;
+    };
+    if now_unix_ms <= 0 {
+        return;
+    }
+    let source = ai_auth_source_tag(ai_auth_probe(canonical).source).to_owned();
+    let _guard = ai_refresh_state_io_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = ai_refresh_state_path();
+    let mut records = load_ai_refresh_records_from(&path);
+    records.insert(
+        canonical.to_owned(),
+        AiProviderRefreshRecord {
+            refreshed_at_unix_ms: now_unix_ms,
+            source,
+        },
+    );
+    if save_ai_refresh_records_to(&path, &records) {
+        invalidate_ai_refresh_read_cache();
+    }
+}
+
+/// Clears any persisted refresh timestamp for `provider_id` (for example after signing out,
+/// rotating/clearing a key, or receiving an auth rejection). No-ops when no state file exists.
+pub fn clear_ai_provider_refresh(provider_id: &str) {
+    let Some(canonical) = canonical_ai_provider_id(provider_id) else {
+        return;
+    };
+    let _guard = ai_refresh_state_io_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = ai_refresh_state_path();
+    if !path.is_file() {
+        return;
+    }
+    let mut records = load_ai_refresh_records_from(&path);
+    if records.remove(canonical).is_some() && save_ai_refresh_records_to(&path, &records) {
+        invalidate_ai_refresh_read_cache();
+    }
+}
+
+fn ai_provider_for_secret_key(secret_key: &str) -> Option<&'static str> {
+    AI_PROVIDERS.iter().find_map(|meta| {
+        (ai_secret_key_for_provider(meta.id) == Some(secret_key)).then_some(meta.id)
+    })
+}
+
 /// Current stable fingerprint of the credential stored for `provider_id`, or
 /// empty when the provider has no readable credential. Full-detail completion
 /// handlers compare a fetched payload's `credential_id` against this so a
@@ -614,9 +868,13 @@ pub const AI_SECRET_ENTROPY: &[u8; 28] = b"OpenTaskbar.AiSecretStore.v1";
 
 /// Reads an encrypted per-user DPAPI secret stored by `AiSecretStore.cs` (never logged).
 pub fn read_dpapi_secret(secret_key: &str) -> Option<String> {
+    use std::io::Read as _;
+    const MAX_SECRET_BYTES: u64 = 65_536;
     let path = secret_file_path(secret_key)?;
-    let mut enc = std::fs::read(&path).ok()?;
-    if enc.is_empty() || enc.len() > 65_536 {
+    let file = std::fs::File::open(&path).ok()?;
+    let mut enc = Vec::new();
+    file.take(MAX_SECRET_BYTES + 1).read_to_end(&mut enc).ok()?;
+    if enc.is_empty() || enc.len() as u64 > MAX_SECRET_BYTES {
         return None;
     }
     let mut entropy = *AI_SECRET_ENTROPY;
@@ -738,6 +996,19 @@ pub fn read_dpapi_secret_for_widget(name: &str, slug: &str) -> Option<String> {
     read_dpapi_secret(&scoped)
 }
 
+fn secret_parent(path: &std::path::Path) -> &std::path::Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."))
+}
+
+#[test]
+fn relative_secret_paths_use_the_current_directory() {
+    use std::path::Path;
+    assert_eq!(secret_parent(Path::new("key.txt")), Path::new("."));
+    assert_eq!(secret_parent(Path::new("keys/key.txt")), Path::new("keys"));
+}
+
 /// Encrypts and stores a secret using the same per-user DPAPI format as the reference app.
 pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
     let Some(path) = secret_file_path(secret_key) else {
@@ -785,8 +1056,7 @@ pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
     unsafe {
         LocalFree(out_blob.pbData.cast());
     }
-    if std::fs::create_dir_all(path.parent().expect("secret file has a parent directory")).is_err()
-    {
+    if std::fs::create_dir_all(secret_parent(&path)).is_err() {
         return false;
     }
     let tmp = guid_tmp_path(&path);
@@ -797,6 +1067,9 @@ pub fn save_dpapi_secret(secret_key: &str, value: &str) -> bool {
         let _ = std::fs::remove_file(&tmp);
     } else {
         invalidate_dpapi_exists_cache(secret_key);
+        if let Some(provider_id) = ai_provider_for_secret_key(secret_key) {
+            clear_ai_provider_refresh(provider_id);
+        }
     }
     saved
 }
@@ -817,6 +1090,9 @@ pub fn clear_dpapi_secret(secret_key: &str) -> bool {
         return false;
     };
     invalidate_dpapi_exists_cache(secret_key);
+    if let Some(provider_id) = ai_provider_for_secret_key(secret_key) {
+        clear_ai_provider_refresh(provider_id);
+    }
     match std::fs::remove_file(path) {
         Ok(()) => true,
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
@@ -841,17 +1117,6 @@ pub fn has_dpapi_secret(secret_key: &str) -> bool {
         guard.insert(secret_key.to_owned(), (now, present));
     }
     present
-}
-
-/// DPAPI-backed API keys are supported by these providers (`AiSecretStore.cs` parity).
-pub fn ai_api_key_providers() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("aiusage_deepseek", "api-key:deepseek"),
-        ("aiusage_ollama", "api-key:ollama"),
-        ("aiusage_kimi", "api-key:kimi"),
-        ("aiusage_openrouter", "api-key:openrouter"),
-        ("aiusage_opencode", "api-key:opencode"),
-    ]
 }
 
 pub fn canonical_ai_provider_id(provider_id: &str) -> Option<&'static str> {
@@ -955,7 +1220,21 @@ pub fn codex_cli_file_has_token(home: Option<&Path>) -> bool {
 }
 
 pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
+    // The CLI reads this variable *instead of* the file when it is set, so a
+    // session started that way has no auth.json on disk at all. Only the
+    // provider entry is extracted; the content is never logged.
+    if let Some(raw) = std::env::var_os("OPENCODE_AUTH_CONTENT")
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw.to_string_lossy())
+        && let Some(token) = opencode_auth_token(&value)
+    {
+        return Some(token);
+    }
     let paths = [
+        // XDG_DATA_HOME is authoritative when the CLI is configured with it.
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .map(|root| root.join("opencode").join("auth.json")),
         home.map(|h| h.join(".opencode").join("auth.json")),
         home.map(|h| {
             h.join(".local")
@@ -966,15 +1245,75 @@ pub fn opencode_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Opt
         local.map(|l| l.join("opencode").join("auth.json")),
     ];
     paths.into_iter().flatten().find_map(|path| {
-        let v: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-        v.get("token")
-            .or_else(|| v.get("access_token"))
-            .and_then(|t| t.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        use std::io::Read as _;
+        const MAX_AUTH_FILE_BYTES: u64 = 256 * 1024;
+        let file = std::fs::File::open(path).ok()?;
+        let mut text = String::new();
+        file.take(MAX_AUTH_FILE_BYTES + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        if text.len() as u64 > MAX_AUTH_FILE_BYTES {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        opencode_auth_token(&v)
     })
+}
+
+/// One OpenCode credential entry. OAuth access tokens are skipped once expired;
+/// an expired entry must not shadow a valid sibling or an API key.
+fn opencode_entry_token(entry: &serde_json::Value) -> Option<String> {
+    let kind = entry.get("type").and_then(|value| value.as_str());
+    if kind == Some("oauth")
+        && let Some(expires_val) = entry.get("expires")
+    {
+        let expiry = full_unix_ms(entry, &["expires"])
+            .or_else(|| expires_val.as_str().and_then(|s| parse_reset_ms(Some(s))));
+        if expiry.is_none_or(|ms| ms <= unix_now_ms()) {
+            return None;
+        }
+    }
+    let fields: &[&str] = match kind {
+        Some("api" | "zen") => &["key"],
+        Some("oauth") => &["access_token", "access", "token"],
+        // Legacy entries have no type discriminator.
+        _ => &["key", "access_token", "access", "token"],
+    };
+    fields
+        .iter()
+        .filter_map(|key| entry.get(*key).and_then(|value| value.as_str()))
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+/// Picks a token out of an OpenCode `auth.json`. The CLI stores one entry per
+/// provider (`{"opencode-go": {"type": "api", "key": "..."}}`), so prefer the
+/// Go entry, then the other OpenCode providers, and only then the legacy
+/// top-level `token` / `access_token` shape. The array form exported by newer
+/// tooling is accepted without changing the object-form precedence.
+fn opencode_auth_token(v: &serde_json::Value) -> Option<String> {
+    const PROVIDERS: [&str; 3] = ["opencode-go", "opencode", "opencode-zen"];
+    if let Some(items) = v.as_array() {
+        fn provider_name(item: &serde_json::Value) -> &str {
+            item.get("integrationID")
+                .or_else(|| item.get("integrationId"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+        }
+        return PROVIDERS.iter().find_map(|provider| {
+            items
+                .iter()
+                .filter(|item| provider_name(item) == *provider)
+                .find_map(|item| opencode_entry_token(item.get("value").unwrap_or(item)))
+        });
+    }
+    let entries = v.as_object()?;
+    PROVIDERS
+        .iter()
+        .find_map(|provider| entries.get(*provider).and_then(opencode_entry_token))
+        // Legacy files kept a single token at the top level.
+        .or_else(|| opencode_entry_token(v))
 }
 
 pub fn copilot_cli_file_token(home: Option<&Path>, local: Option<&Path>) -> Option<String> {
@@ -1266,11 +1605,7 @@ pub fn gh_cli_token() -> Option<String> {
 
 /// Milliseconds since the Unix epoch, the unit of Claude's `expiresAt`.
 pub fn unix_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
+    unix_now_millis_i64()
 }
 
 /// True when a Claude OAuth `expiresAt` (ms) has passed or ends within a minute.
@@ -1345,6 +1680,7 @@ pub(crate) fn read_active_claude_token(
 }
 
 /// Reads Claude Code's current access token. Claude Code owns renewal of this file.
+#[cfg(test)]
 pub(crate) fn read_claude_cli_token(home: &Path, now_ms: i64) -> Option<(String, Option<String>)> {
     read_claude_token_in(&home.join(".claude"), now_ms)
 }
@@ -2186,23 +2522,17 @@ fn ai_account_identity_inner(
 pub fn countdown_from_unix(reset_secs: i64, now_secs: u64) -> Option<String> {
     let remaining = reset_secs.saturating_sub(now_secs as i64);
     if remaining <= 0 {
-        return Some(loc::t("Expired"));
+        return Some(loc::t(loc::Key::Expired).to_owned());
     }
     let (days, rem) = (remaining / 86_400, remaining % 86_400);
     let (hours, rem) = (rem / 3600, rem % 3600);
     let mins = rem / 60;
     Some(if days > 0 {
-        loc::t_fmt(
-            "WidgetDurationDayHour",
-            &[&days.to_string(), &hours.to_string()],
-        )
+        loc::t(loc::Key::WidgetDurationDayHour.args(&[&days.to_string(), &hours.to_string()]))
     } else if hours > 0 {
-        loc::t_fmt(
-            "StatsUptimeHoursFormat",
-            &[&hours.to_string(), &mins.to_string()],
-        )
+        loc::t(loc::Key::StatsUptimeHoursFormat.args(&[&hours.to_string(), &mins.to_string()]))
     } else {
-        loc::t_fmt("StatsUptimeMinutesFormat", &[&mins.to_string()])
+        loc::t(loc::Key::StatsUptimeMinutesFormat.args(&[&mins.to_string()]))
     })
 }
 
@@ -2217,8 +2547,8 @@ pub fn format_reset_iso(iso: &str) -> String {
     }
     if let Some((date_part, time_part)) = iso.split_once('T') {
         let hm: String = time_part.chars().take(5).collect();
-        if date_part.len() >= 10 {
-            return format!("{} {hm}", &date_part[5..10]);
+        if let Some(month_day) = date_part.get(5..10) {
+            return format!("{month_day} {hm}");
         }
         return hm;
     }
@@ -2260,6 +2590,70 @@ pub fn parse_pct_01(v: &serde_json::Value) -> Option<f32> {
     }
     let ratio = if n > 1.0 { n / 100.0 } else { n };
     Some((ratio as f32).clamp(0.0, 1.0))
+}
+
+/// Keep compact and detail views on the same provider units and reset clock.
+pub(super) fn opencode_windows(root: &serde_json::Value) -> impl Iterator<Item = AiWindowData> {
+    let usage = full_obj(root, "usage").unwrap_or(root);
+    let now = now_unix_ms();
+    [
+        (
+            &["rolling", "rolling5h", "rollingUsage", "five_hour"][..],
+            "5h",
+        ),
+        (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
+        (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
+    ]
+    .into_iter()
+    .filter_map(move |(keys, label)| {
+        keys.iter().find_map(|key| {
+            let window = full_obj(usage, key)?;
+            let used = full_pct_100(window, &["percent"])
+                .or_else(|| full_pct(window, &["usagePercent", "used_percent", "utilization"]))?;
+            let keys = &["resetsAt", "reset_at", "resetTime"];
+            let reset_unix_ms = full_unix_ms(window, keys)
+                .or_else(|| {
+                    keys.iter()
+                        .find_map(|key| parse_reset_ms(window.get(*key)?.as_str()))
+                })
+                .or_else(|| {
+                    let seconds = full_num(window, "resetInSec")?;
+                    const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;
+                    if !seconds.is_finite() || !(0.0..=MAX_OFFSET_SECS).contains(&seconds) {
+                        return None;
+                    }
+                    now.checked_add((seconds * 1000.0) as i64)
+                });
+            Some(AiWindowData {
+                label: label.to_owned(),
+                used,
+                reset_text: format_reset_from_ms_or_dash(reset_unix_ms),
+                reset_unix_ms,
+            })
+        })
+    })
+}
+
+/// Last OpenCode usage diagnostic, so a repeated poll failure does not flood the
+/// log. Only outcome text is stored: never credentials or response bodies.
+static OPENCODE_USAGE_DIAGNOSTIC: Mutex<Option<String>> = Mutex::new(None);
+
+fn opencode_usage_diagnostic(message: String) {
+    let mut last = OPENCODE_USAGE_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.as_deref() == Some(message.as_str()) {
+        return;
+    }
+    opentaskbar_core::log::warn(message.clone());
+    *last = Some(message);
+}
+
+fn clear_opencode_usage_diagnostic() {
+    let mut last = OPENCODE_USAGE_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last = None;
 }
 
 pub fn fetch_ai_snapshot(provider_id: &str) -> AiUsageSnapshot {
@@ -2316,11 +2710,16 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
 
     match provider_id {
         "aiusage_deepseek" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.deepseek.com",
                 "/user/balance",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(infos) = root.get("balance_infos").and_then(|v| v.as_array())
             {
                 for info in infos {
@@ -2348,11 +2747,16 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
             }
         }
         "aiusage_openrouter" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "openrouter.ai",
                 "/api/v1/credits",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(data) = root.get("data")
                 && let (Some(total), Some(usage)) = (
                     data.get("total_credits").and_then(|v| v.as_f64()),
@@ -2361,12 +2765,14 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
             {
                 let rem = (total - usage).max(0.0);
                 snap.balance_text = Some(format!("${rem:.2}"));
-                snap.plan = Some(loc::t_fmt("AiUsageBalanceLeft", &[&format!("${rem:.2}")]));
+                snap.plan = Some(loc::t(
+                    loc::Key::AiUsageBalanceLeft.args(&[&format!("${rem:.2}")]),
+                ));
                 snap.credit_ratio = (total > 0.0).then(|| (rem / total).clamp(0.0, 1.0) as f32);
             }
         }
         "aiusage_claude" => {
-            let response = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.anthropic.com",
                 "/api/oauth/usage",
                 &[
@@ -2407,7 +2813,12 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
             {
                 hdrs.push(("ChatGPT-Account-Id", acct.as_str()));
             }
-            if let Some((200, body)) = winhttp_get("chatgpt.com", "/backend-api/wham/usage", &hdrs)
+            let response =
+                super::http::winhttp_auth_get("chatgpt.com", "/backend-api/wham/usage", &hdrs);
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
                 && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(rl) = root.get("rate_limit")
             {
@@ -2417,8 +2828,12 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
                     {
                         let ms = full_unix_ms(w, &["reset_at", "resets_at", "resetTime"]).or_else(
                             || {
-                                full_num(w, "reset_after_seconds")
-                                    .map(|s| now_unix_ms() + (s * 1000.0) as i64)
+                                const MAX_OFFSET_SECS: f64 = 10.0 * 365.0 * 86_400.0;
+                                let s = full_num(w, "reset_after_seconds")?;
+                                if !s.is_finite() || !(0.0..=MAX_OFFSET_SECS).contains(&s) {
+                                    return None;
+                                }
+                                now_unix_ms().checked_add((s * 1000.0) as i64)
                             },
                         );
                         let reset_text = if ms.is_some() {
@@ -2441,60 +2856,58 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
             }
         }
         "aiusage_opencode" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "opencode.ai",
                 "/zen/go/v1/usage",
                 &[("Authorization", &auth_hdr)],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
-            {
-                for (keys, lbl) in [
-                    (&["rolling5h", "rollingUsage", "five_hour"][..], "1h"),
-                    (&["weekly", "weeklyUsage", "seven_day"][..], "7d"),
-                    (&["monthly", "monthlyUsage", "thirty_day"][..], "30d"),
-                ] {
-                    for k in keys {
-                        if let Some(obj) = root.get(*k)
-                            && let Some(used) = obj
-                                .get("usagePercent")
-                                .or_else(|| obj.get("used_percent"))
-                                .or_else(|| obj.get("utilization"))
-                                .and_then(parse_pct_01)
-                        {
-                            let ms = full_unix_ms(obj, &["resetsAt", "reset_at", "resetTime"])
-                                .or_else(|| {
-                                    full_num(obj, "resetInSec")
-                                        .map(|s| now_unix_ms() + (s * 1000.0) as i64)
-                                });
-                            let reset_text = if ms.is_some() {
-                                format_reset_from_ms_or_dash(ms)
-                            } else {
-                                obj.get("resetsAt")
-                                    .or_else(|| obj.get("reset_at"))
-                                    .and_then(|v| v.as_str())
-                                    .map(format_reset_iso)
-                                    .unwrap_or_else(|| "—".to_owned())
-                            };
-                            snap.windows.push(AiWindowData {
-                                label: lbl.to_owned(),
-                                used,
-                                reset_text,
-                                reset_unix_ms: ms,
-                            });
-                            break;
+            );
+            // Diagnose the fetch without ever recording the token, the
+            // Authorization header or the response body.
+            match response {
+                Some((200, body)) => match serde_json::from_str::<serde_json::Value>(&body) {
+                    Ok(root) => {
+                        let windows: Vec<_> = opencode_windows(&root).collect();
+                        if windows.is_empty() {
+                            opencode_usage_diagnostic(
+                                "OpenCode usage: HTTP 200 but no usage window could be parsed."
+                                    .to_owned(),
+                            );
+                        } else {
+                            clear_opencode_usage_diagnostic();
                         }
+                        snap.windows.extend(windows);
                     }
+                    Err(error) => opencode_usage_diagnostic(format!(
+                        "OpenCode usage: HTTP 200 with invalid JSON: {error}"
+                    )),
+                },
+                Some((status, _)) => {
+                    if matches!(status, 401 | 403) {
+                        snap.has_cred = false;
+                    }
+                    opencode_usage_diagnostic(format!(
+                        "OpenCode usage: HTTP {status} from the usage endpoint."
+                    ));
                 }
+                None => opencode_usage_diagnostic(
+                    "OpenCode usage: the usage request failed before a response.".to_owned(),
+                ),
             }
         }
         "aiusage_copilot" => {
-            if let Some((200, body)) = winhttp_get(
+            let response = super::http::winhttp_auth_get(
                 "api.github.com",
                 "/copilot_internal/user",
                 &[
                     ("Authorization", &auth_hdr),
                     ("Accept", "application/vnd.github+json"),
                 ],
-            ) && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
+            );
+            if matches!(response, Some((401 | 403, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body)) = response
+                && let Ok(root) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Some(rem) = root
                     .get("quota_snapshots")
                     .and_then(|q| q.get("premium_interactions"))
@@ -2504,7 +2917,7 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
                 let used = ((100.0 - rem) / 100.0).clamp(0.0, 1.0) as f32;
                 let reset = copilot_reset_text(&root);
                 snap.windows.push(AiWindowData {
-                    label: loc::t("AiUsageMonthly"),
+                    label: loc::t(loc::Key::AiUsageMonthly).to_owned(),
                     used,
                     reset_text: reset,
                     reset_unix_ms: None,
@@ -2517,13 +2930,18 @@ fn fetch_ai_snapshot_with(provider_id: &str, claude_dir: Option<&Path>) -> AiUsa
                 ("Connect-Protocol-Version", "1"),
                 ("Content-Type", "application/json"),
             ];
-            if let Some((200, body, _)) = winhttp_json(
+            let response = super::http::winhttp_auth_json(
                 "POST",
                 "api2.cursor.sh",
                 "/aiserver.v1.DashboardService/GetCurrentPeriodUsage",
                 &headers,
                 Some("{}"),
-            ) && let Some(detail) = parse_full_detail(&body, "aiusage_cursor")
+            );
+            if matches!(response, Some((401 | 403, _, _))) {
+                snap.has_cred = false;
+            }
+            if let Some((200, body, _)) = response
+                && let Some(detail) = parse_full_detail(&body, "aiusage_cursor")
             {
                 snap.plan = detail.plan;
                 snap.windows.push(AiWindowData {
@@ -2544,12 +2962,7 @@ pub fn refresh_ai_provider(
     provider_id: &'static str,
     force: bool,
 ) {
-    refresh_ai_provider_with_spawner(cache, provider_id, force, |name, work| {
-        std::thread::Builder::new()
-            .name(name)
-            .spawn(work)
-            .map(|_| ())
-    });
+    refresh_ai_provider_with_spawner(cache, provider_id, force, spawn_named);
 }
 
 pub(crate) fn refresh_ai_provider_with_spawner<S>(
@@ -2573,7 +2986,7 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
         let entry = g.providers.entry(provider_id.to_owned()).or_default();
         let stale = entry
             .last_fetch
-            .is_none_or(|t| t.elapsed().as_secs() >= 300);
+            .is_none_or(|t| t.elapsed() >= AI_REFRESH_INTERVAL);
         let take = !entry.loading && (force || stale);
         if take {
             entry.loading = true;
@@ -2592,21 +3005,27 @@ pub(crate) fn refresh_ai_provider_with_spawner<S>(
                 provider_id,
                 claude_account.as_ref().and_then(|dir| dir.as_deref()),
             );
-            if let Ok(mut g) = worker_cache.lock() {
-                // The entry may belong to another account by now (see `align_claude_slot`).
-                let moved_on = claude_account
-                    .as_ref()
-                    .is_some_and(|account| *account != g.claude_slot);
-                if let (true, Some(Some(dir))) = (moved_on, claude_account) {
-                    let merged =
-                        merge_ai_snapshot(g.claude_accounts.get(&dir), snap, unix_now_ms());
-                    g.claude_accounts.insert(dir, merged);
-                } else if !moved_on {
-                    let merged =
-                        merge_ai_snapshot(g.providers.get(provider_id), snap, unix_now_ms());
-                    g.providers.insert(provider_id.to_owned(), merged);
+            let now_ms = unix_now_ms();
+            let mut g = worker_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The entry may belong to another account by now (see `align_claude_slot`).
+            let moved_on = claude_account
+                .as_ref()
+                .is_some_and(|account| *account != g.claude_slot);
+            if !moved_on {
+                if snap.has_readings() {
+                    record_ai_provider_refresh(provider_id, now_ms);
+                } else if !snap.has_cred {
+                    clear_ai_provider_refresh(provider_id);
                 }
+                let merged = merge_ai_snapshot(g.providers.get(provider_id), snap, now_ms);
+                g.providers.insert(provider_id.to_owned(), merged);
+            } else if let Some(Some(dir)) = claude_account {
+                let merged = merge_ai_snapshot(g.claude_accounts.get(&dir), snap, now_ms);
+                g.claude_accounts.insert(dir, merged);
             }
+            drop(g);
         }),
     )
     .is_ok();
@@ -2643,7 +3062,7 @@ pub fn winhttp_json_with_retry(
 ) -> Option<(u32, String, Option<u32>)> {
     let mut last = None;
     for attempt in 0..3u32 {
-        last = winhttp_json(method, host, path, headers, body);
+        last = super::http::winhttp_auth_json(method, host, path, headers, body);
         // `Retry-After` only *sets the delay*; it never turns a successful response into a retry.
         let retryable = last
             .as_ref()
@@ -2661,7 +3080,7 @@ pub fn winhttp_json_with_retry(
     last
 }
 
-/// Synchronous full-detail fetch for one AI provider (WS-C `ai_fetch_full(id)`).
+/// Synchronous full-detail fetch for one AI provider (`ai_fetch_full(id)`).
 ///
 /// Reads credentials from the same DPAPI/CLI stores as `fetch_ai_snapshot`, performs the
 /// provider request and returns a fully parsed `AiFullDetail` (never panics; errors are
@@ -2682,13 +3101,16 @@ fn append_ollama_usage(detail: &mut AiFullDetail, body: &str) {
         ("output_tokens", "AiUsageOutputTokens"),
     ] {
         if let Some(value) = totals[key].as_u64() {
-            detail.balance_rows.push((loc::t(label), value.to_string()));
+            detail
+                .balance_rows
+                .push((loc::t(label).to_owned(), value.to_string()));
         }
     }
     if let Some(usd) = totals["usage_usd"].as_f64() {
-        detail
-            .balance_rows
-            .push((loc::t("AiUsageDailySpend"), format!("${usd:.5}")));
+        detail.balance_rows.push((
+            loc::t(loc::Key::AiUsageDailySpend).to_owned(),
+            format!("${usd:.5}"),
+        ));
     }
 }
 
@@ -2720,6 +3142,16 @@ fn balance_request(
 }
 
 fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
+    let detail = fetch_ai_detail_inner(id, include_usage);
+    if detail.error.is_none() {
+        record_ai_provider_refresh(id, unix_now_ms());
+    } else if detail.error.as_deref() == Some("sign_in") {
+        clear_ai_provider_refresh(id);
+    }
+    detail
+}
+
+fn fetch_ai_detail_inner(id: &str, include_usage: bool) -> AiFullDetail {
     let provider = id.to_ascii_lowercase();
     let mut out = AiFullDetail {
         provider_id: id.to_owned(),
@@ -2764,7 +3196,7 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
             out.error = Some("load".to_owned());
             return out;
         }
-        let plan_body = winhttp_json(
+        let plan_body = super::http::winhttp_auth_json(
             "POST",
             "api2.cursor.sh",
             "/aiserver.v1.DashboardService/GetPlanInfo",
@@ -2881,7 +3313,7 @@ fn fetch_ai_detail(id: &str, include_usage: bool) -> AiFullDetail {
 /// `(false, error_reason)` on failure.
 pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
     let Some(canonical) = canonical_ai_provider_id(provider_id) else {
-        return (false, loc::t("AiUsageUnknownProvider"));
+        return (false, loc::t(loc::Key::AiUsageUnknownProvider).to_owned());
     };
     let meta = ai_provider_meta(canonical);
     let probe = ai_auth_probe(canonical);
@@ -2893,30 +3325,36 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
                     || (canonical == "aiusage_claude" && probe.source == AiAuthSource::CliFile)
                 {
                     let hint = meta.map_or(probe.env_var_hint, |m| m.signin_hint);
-                    format!("{} ({hint})", loc::t("AiUsageAccountSignInRequired"))
+                    format!(
+                        "{} ({hint})",
+                        loc::t(loc::Key::AiUsageAccountSignInRequired)
+                    )
                 } else {
-                    format!("{} (401/403)", loc::t("AiUsageAccountSignInRequired"))
+                    format!(
+                        "{} (401/403)",
+                        loc::t(loc::Key::AiUsageAccountSignInRequired)
+                    )
                 }
             }
             "rate_limited" => match detail.retry_after_secs {
                 Some(secs) => format!(
                     "{} ({})",
-                    loc::t("ErrorAiUsageRateLimited"),
-                    loc::t_fmt("AiUsageRetryAfter", &[&secs.to_string()])
+                    loc::t(loc::Key::ErrorAiUsageRateLimited),
+                    loc::t(loc::Key::AiUsageRetryAfter.args(&[&secs.to_string()]))
                 ),
-                None => loc::t("ErrorAiUsageRateLimited"),
+                None => loc::t(loc::Key::ErrorAiUsageRateLimited).to_owned(),
             },
-            "unknown_provider" => loc::t("AiUsageUnknownProvider"),
-            _ => loc::t("ErrorAiUsageLoad"),
+            "unknown_provider" => loc::t(loc::Key::AiUsageUnknownProvider).to_owned(),
+            _ => loc::t(loc::Key::ErrorAiUsageLoad).to_owned(),
         };
         return (false, reason);
     }
 
     let pct = (detail.used * 100.0).round() as u32;
-    let pct_str = loc::t_fmt("OpacityPercent", &[&pct.to_string()]);
-    let mut parts = vec![loc::t("AiUsageAccountConnected")];
+    let pct_str = loc::t(loc::Key::Percent.args(&[&pct.to_string()]));
+    let mut parts = vec![loc::t(loc::Key::AiUsageAccountConnected)];
     if let Some(plan) = detail.plan.as_deref().filter(|p| !p.is_empty()) {
-        parts.push(plan.to_owned());
+        parts.push(plan);
     }
     if matches!(
         canonical,
@@ -2925,12 +3363,18 @@ pub fn test_ai_connection(provider_id: &str) -> (bool, String) {
         if detail.plan.is_none()
             && let Some(credits) = detail.credits
         {
-            parts.push(format!("${credits:.2}"));
+            return (
+                true,
+                [parts.join(" · "), format!("${credits:.2}")].join(" · "),
+            );
         }
     } else if !detail.label.is_empty() {
-        parts.push(format!("{} {pct_str}", detail.label));
+        return (
+            true,
+            format!("{} · {} {pct_str}", parts.join(" · "), detail.label),
+        );
     } else {
-        parts.push(pct_str);
+        parts.push(&pct_str);
     }
     (true, parts.join(" · "))
 }

@@ -25,7 +25,9 @@ pub fn default_burn_in_shift_minutes() -> i32 {
     30
 }
 
-pub const MARKETS_PRIMARY_SYMBOLS: [&str; 5] = ["BTC", "ETH", "USDTRY", "EURTRY", "GOLD"];
+pub fn default_net_speed_poll_seconds() -> i32 {
+    1
+}
 
 pub fn default_markets_primary_symbol() -> String {
     "BTC".to_owned()
@@ -42,15 +44,6 @@ pub const DEFAULT_GLASS_EDGE_GLOW: f64 = 0.88;
 pub const DEFAULT_ISLAND_GAP_DIPS: i32 = 14;
 /// Shell-style icon bubble fill opacity (theme gallery slice T1).
 pub const DEFAULT_ICON_CONTAINER_OPACITY: f64 = 0.35;
-/// Default monthly revenue goal in USD for the Total Revenue finance widget.
-pub const DEFAULT_FINANCE_MONTHLY_GOAL_USD: f64 = 15_000.0;
-pub const FINANCE_MONTHLY_GOAL_MIN_USD: f64 = 1.0;
-pub const FINANCE_MONTHLY_GOAL_MAX_USD: f64 = 100_000_000.0;
-
-pub fn default_finance_monthly_goal_usd() -> f64 {
-    DEFAULT_FINANCE_MONTHLY_GOAL_USD
-}
-
 pub fn default_glass_blur_sigma() -> f64 {
     DEFAULT_GLASS_BLUR_SIGMA
 }
@@ -146,11 +139,7 @@ pub fn deserialize_language<'de, D: Deserializer<'de>>(
         },
         _ => default_language(),
     };
-    Ok(if crate::i18n::is_supported(&candidate) {
-        candidate
-    } else {
-        default_language()
-    })
+    Ok(crate::i18n::resolve(&candidate).map_or_else(default_language, str::to_owned))
 }
 
 pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>

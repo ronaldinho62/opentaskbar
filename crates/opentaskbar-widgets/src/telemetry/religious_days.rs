@@ -58,7 +58,8 @@ impl ReligiousDayKind {
                 Self::HijriNewYear => "PrayerReligiousHijriNewYear",
                 Self::Ashura => "PrayerReligiousAshura",
                 _ => "PrayerReligiousMawlid",
-            }),
+            })
+            .to_owned(),
         }
     }
 
@@ -170,8 +171,8 @@ pub fn bayram_prayer_utc_min(sunrise_day: i64, sunrise_utc_min: i64, bayram_day:
 /// When the event is relative to today: "Today", "Tomorrow", or "Thursday · in 3 days".
 pub fn religious_day_when_text(event: &ReligiousEvent) -> String {
     match event.days_from_today {
-        0 => loc::t("Today"),
-        1 => loc::t("WeatherTomorrow"),
+        0 => loc::t("Today").to_owned(),
+        1 => loc::t("WeatherTomorrow").to_owned(),
         n => {
             let weekday = loc::t(match event.day.rem_euclid(7) {
                 0 => "WeekdayThursday",
@@ -308,26 +309,24 @@ pub fn kandil_on(calendar: &[(i64, HijriDate)], day: i64) -> Option<ReligiousDay
         .find(|kind| kind.is_kandil())
 }
 
-/// The religious days under way now, in local time. A file named `preview_kandil`
-/// in the app data folder previews a day's look instead: empty for Regaip, or
-/// `bayram`, `ramazan` or `hicri`.
+/// The religious days under way now, in local time. `OPENTASKBAR_PREVIEW_DAY` set to
+/// `kandil`, `bayram`, `ramazan` or `hicri` previews a day's look.
 pub fn current_religious_days() -> Vec<ReligiousDayKind> {
-    let preview = opentaskbar_core::paths::shared_app_data_dir().join("preview_kandil");
-    if let Ok(text) = std::fs::read_to_string(&preview) {
-        let kind = match text
-            .trim()
-            .trim_start_matches('\u{feff}')
-            .to_lowercase()
-            .as_str()
-        {
-            "bayram" => ReligiousDayKind::RamadanBayram(1),
-            "ramazan" => ReligiousDayKind::RamadanStart,
-            "hicri" => ReligiousDayKind::HijriNewYear,
-            _ => ReligiousDayKind::Regaip,
-        };
-        return vec![kind];
+    match preview_day() {
+        Some("kandil") => vec![ReligiousDayKind::Regaip],
+        Some("bayram") => vec![ReligiousDayKind::RamadanBayram(1)],
+        Some("ramazan") => vec![ReligiousDayKind::RamadanStart],
+        Some("hicri") => vec![ReligiousDayKind::HijriNewYear],
+        _ => cached_religious_days_at(now_unix_sec().unwrap_or(0) + local_utc_offset_secs()),
     }
-    cached_religious_days_at(now_unix_secs() + local_utc_offset_secs())
+}
+
+/// Value of `OPENTASKBAR_PREVIEW_DAY`, read once per run.
+pub fn preview_day() -> Option<&'static str> {
+    static PREVIEW: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PREVIEW
+        .get_or_init(|| std::env::var("OPENTASKBAR_PREVIEW_DAY").ok())
+        .as_deref()
 }
 
 /// The kandil whose holy night is under way now, in local time.
@@ -335,6 +334,13 @@ pub fn current_kandil() -> Option<ReligiousDayKind> {
     current_religious_days()
         .into_iter()
         .find(|kind| kind.is_kandil())
+}
+
+/// The Hijri calendar around the current local date; see [`religious_calendar`].
+pub fn religious_calendar_now(prayer_method: u8) -> Option<Vec<(i64, HijriDate)>> {
+    let info = local_clock_info();
+    let today = format!("{:04}-{:02}-{:02}", info.year, info.month, info.day);
+    religious_calendar(&today, prayer_method, || {})
 }
 
 /// The Hijri calendar for the month of `today` (a `YYYY-MM-DD` city date) and the next
