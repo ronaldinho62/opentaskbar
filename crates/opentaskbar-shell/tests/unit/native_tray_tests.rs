@@ -76,6 +76,22 @@ fn replacement_requires_start_and_task_content() {
 }
 
 #[test]
+fn slid_away_auto_hide_taskbar_is_ready_without_reviving_classic_children() {
+    let present = START_CONTENT | TASK_LIST_CONTENT | TASK_BAND_CONTENT | XAML_START_CONTENT;
+    let content = auto_hidden_content(TASK_BAND_CONTENT, present);
+    assert_eq!(content, XAML_START_CONTENT | TASK_BAND_CONTENT);
+    assert!(content_is_ready_for_replacement(content));
+    // Explorer has not built its Start host or its task band yet.
+    assert!(!content_is_ready_for_replacement(auto_hidden_content(
+        TASK_BAND_CONTENT,
+        TASK_BAND_CONTENT
+    )));
+    assert!(!content_is_ready_for_replacement(auto_hidden_content(
+        0, present
+    )));
+}
+
+#[test]
 fn lease_rejects_our_own_process_and_null_handles() {
     let ours = TaskbarLease {
         hwnd: 1,

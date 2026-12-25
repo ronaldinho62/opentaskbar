@@ -549,7 +549,8 @@ pub fn begin_replacement(
             log::warn("A secondary taskbar is hidden already; replacement was not started.");
             return ReplacementStart::ShellPending;
         }
-        let Some(content) = native_tray::primary_content(&lease, 0) else {
+        let Some(content) = native_tray::replacement_content(&lease, prev & ABS_AUTOHIDE != 0)
+        else {
             return ReplacementStart::ShellPending;
         };
         // Explorer may create the taskbar content after the tray itself.

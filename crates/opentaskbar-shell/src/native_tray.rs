@@ -495,6 +495,26 @@ pub fn primary_content(lease: &TaskbarLease, reveal: u32) -> Option<u32> {
     Some(content.visible)
 }
 
+/// Content baseline to record before takeover.
+///
+/// Explorer hides the XAML Start host while an auto-hiding taskbar is slid off
+/// screen, so waiting for it to be visible would defer the takeover forever.
+/// For such a bar the existing host counts instead.
+pub fn replacement_content(lease: &TaskbarLease, auto_hide: bool) -> Option<u32> {
+    let content = enumerate_content(lease, 0)?;
+    if auto_hide && !content.xaml_host {
+        Some(auto_hidden_content(content.visible, content.present))
+    } else {
+        primary_content(lease, 0)
+    }
+}
+
+/// Adds only the XAML host: hidden classic children are unused leftovers on
+/// Windows 11 and must not be revealed by a later restore.
+const fn auto_hidden_content(visible: u32, present: u32) -> u32 {
+    visible | (present & XAML_START_CONTENT)
+}
+
 /// Returns the content classes that exist under the primary tray, regardless
 /// of visibility. Used to sequence shell interception: Explorer creates these
 /// windows before the taskbar is usable, and a fake `Shell_TrayWnd` installed
