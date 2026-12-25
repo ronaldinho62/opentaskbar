@@ -1,7 +1,7 @@
-//! Per-application CPU, GPU, memory and power usage for the System Stats process table.
+//! Per-application CPU, GPU and memory usage for the System Stats process table.
 //!
 //! Processes come from one `NtQuerySystemInformation` call, which also covers system and
-//! elevated processes that `OpenProcess` refuses. GPU load, GPU memory and CPU energy come from
+//! elevated processes that `OpenProcess` refuses. GPU load and GPU memory come from
 //! one PDH query that only lives while the table is on screen.
 
 use crate::telemetry::*;
@@ -154,69 +154,21 @@ fn read_usize(bytes: &[u8], at: usize) -> Option<usize> {
     Some(usize::from_le_bytes(field.try_into().ok()?))
 }
 
-// --- GPU and energy counters ---
+// --- GPU counters ---
 
-/// Load one process puts on one GPU engine.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EngineLoad {
-    /// Adapter and engine, e.g. `0x00000000_0x00014594_phys_0_eng_0`.
-    pub engine: String,
-    /// Engine kind, e.g. `3D` or `VideoEncode`.
-    pub kind: String,
-    pub percent: f64,
-}
-
-/// One reading of the per-process GPU counters and the hardware power meters.
+/// One reading of the per-process GPU counters.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsageCounters {
     /// GPU utilization by process ID, see [`gpu_per_process`].
     pub gpu_percent: HashMap<u32, f32>,
-    pub engines: HashMap<u32, Vec<EngineLoad>>,
     /// Bytes of graphics memory resident on the adapter, keyed by pid.
     pub gpu_memory: HashMap<u32, f64>,
-    /// Power drawn by the CPU cores in watts, when Windows exposes the energy meter.
-    pub cpu_watts: Option<f64>,
-    /// NVIDIA board power in watts and the adapter LUIDs it belongs to.
-    pub gpu_power: Option<(f64, Vec<String>)>,
 }
 
 impl UsageCounters {
     pub fn gpu_bytes(&self, pids: &[u32]) -> f64 {
         pids.iter().filter_map(|pid| self.gpu_memory.get(pid)).sum()
     }
-
-    /// Estimated board power an application causes. The meter covers the whole board, so it is
-    /// split by shader load; video and copy engines draw little and are left out. Below full
-    /// load the unused share stays with the idle board instead of the few active applications.
-    pub fn gpu_watts(&self, pids: &[u32]) -> f64 {
-        let Some((watts, adapters)) = &self.gpu_power else {
-            return 0.0;
-        };
-        let shader_load = |loads: &mut dyn Iterator<Item = &EngineLoad>| -> f64 {
-            loads
-                .filter(|load| {
-                    is_shader_engine(&load.kind)
-                        && adapters.iter().any(|luid| load.engine.starts_with(luid))
-                })
-                .map(|load| load.percent)
-                .sum()
-        };
-        let total = shader_load(&mut self.engines.values().flatten()).max(100.0);
-        watts * shader_load(&mut self.loads(pids)) / total
-    }
-
-    fn loads<'a>(&'a self, pids: &'a [u32]) -> impl Iterator<Item = &'a EngineLoad> {
-        pids.iter()
-            .filter_map(|pid| self.engines.get(pid))
-            .flatten()
-    }
-}
-
-fn is_shader_engine(kind: &str) -> bool {
-    let kind = kind.to_ascii_lowercase();
-    ["3d", "compute", "cuda", "graphics"]
-        .iter()
-        .any(|name| kind.contains(name))
 }
 
 /// Splits `pid_1234_luid_0x…_0x…_phys_0[_eng_0_engtype_3D]` into the pid and the rest after
@@ -224,19 +176,6 @@ fn is_shader_engine(kind: &str) -> bool {
 pub(crate) fn split_gpu_instance(instance: &str) -> Option<(u32, &str)> {
     let (pid, rest) = instance.strip_prefix("pid_")?.split_once("_luid_")?;
     Some((pid.parse().ok()?, rest))
-}
-
-/// CPU core power in watts from the energy meter's `(instance, milliwatts)` readings: the
-/// per-core meters, else the core domain, else the whole package.
-pub(crate) fn cpu_core_watts(readings: &[(String, f64)]) -> Option<f64> {
-    ["_core", "_pp0", "_pkg"].iter().find_map(|domain| {
-        let milliwatts: f64 = readings
-            .iter()
-            .filter(|(instance, _)| instance.to_ascii_lowercase().ends_with(domain))
-            .map(|(_, value)| value)
-            .sum();
-        (milliwatts > 0.0).then_some(milliwatts / 1000.0)
-    })
 }
 
 /// The PDH query behind [`UsageCounters`]. Rates need two collections, so it stays open
@@ -248,7 +187,6 @@ struct UsageQuery {
     /// does not, but includes system memory on integrated GPUs. The smaller one is right on both.
     dedicated: isize,
     local: isize,
-    energy: isize,
     buffer: Vec<u64>,
 }
 
@@ -274,7 +212,6 @@ impl UsageQuery {
             engines: add(GPU_ENGINE_PATH),
             dedicated: add(r"\GPU Process Memory(*)\Dedicated Usage"),
             local: add(r"\GPU Process Memory(*)\Local Usage"),
-            energy: add(r"\Energy Meter(*)\Power"),
             buffer: vec![0u64; 4096],
         };
         // SAFETY: `query` is open.
@@ -287,20 +224,7 @@ impl UsageQuery {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return UsageCounters::default();
         }
-        let items = self.values(self.engines);
-        let gpu_percent = gpu_per_process(&items);
-        let mut engines: HashMap<u32, Vec<EngineLoad>> = HashMap::new();
-        for (instance, percent) in items {
-            if let Some((pid, rest)) = split_gpu_instance(&instance)
-                && let Some((engine, kind)) = rest.rsplit_once("_engtype_")
-            {
-                engines.entry(pid).or_default().push(EngineLoad {
-                    engine: engine.to_owned(),
-                    kind: kind.to_owned(),
-                    percent,
-                });
-            }
-        }
+        let gpu_percent = gpu_per_process(&self.values(self.engines));
         let local: HashMap<String, f64> = self.values(self.local).into_iter().collect();
         let mut gpu_memory: HashMap<u32, f64> = HashMap::new();
         for (instance, dedicated) in self.values(self.dedicated) {
@@ -313,10 +237,7 @@ impl UsageQuery {
         }
         UsageCounters {
             gpu_percent,
-            engines,
             gpu_memory,
-            cpu_watts: cpu_core_watts(&self.values(self.energy)),
-            gpu_power: sample_nvml_power().map(|watts| (watts, nvidia_adapter_luids())),
         }
     }
 

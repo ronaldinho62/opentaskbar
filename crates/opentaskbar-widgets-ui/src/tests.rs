@@ -613,7 +613,7 @@ fn stats_top_processes_back_off_while_the_flyout_is_closed() {
     // Interval selection: fast while the Stats flyout is open, slow otherwise.
     assert_eq!(
         WidgetRuntime::stats_top_process_interval(true),
-        Duration::from_secs(5)
+        Duration::from_secs(2)
     );
     assert_eq!(
         WidgetRuntime::stats_top_process_interval(false),

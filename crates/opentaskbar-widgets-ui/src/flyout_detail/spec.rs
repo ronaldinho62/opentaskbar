@@ -1706,7 +1706,7 @@ impl WidgetRuntime {
     /// Unified `SystemStatsWidget` flyout: tabbed CPU/GPU/RAM 60 s interactive
     /// area chart, summary stats, and sortable process table.
     pub fn build_stats_spec(&self, settings: &DockSettings, is_dark: bool) -> FlyoutSpec {
-        let session = StatsFlyoutSession::new(false, self.stats_process_sort);
+        let session = StatsFlyoutSession::new(self.stats_process_sort);
         self.build_stats_spec_with_session(&session, settings, is_dark)
     }
 

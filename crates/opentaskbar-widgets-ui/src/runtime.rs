@@ -3665,10 +3665,9 @@ impl WidgetRuntime {
     /// Background top-process sweep interval: 5 s while the Stats flyout is open, 60 s
     /// while it is closed. Opening the flyout calls `invalidate_top_processes`, so the
     /// slow background cadence never shows stale rows to the user - it only stops the
-    /// idle dock from scanning ~1,024 processes (`EnumProcesses` + `OpenProcess` + icon
-    /// clones) every 5 seconds while nobody is looking.
+    /// idle dock from scanning every process every 2 seconds while nobody is looking.
     pub fn stats_top_process_interval(flyout_open: bool) -> Duration {
-        Duration::from_secs(if flyout_open { 5 } else { 60 })
+        Duration::from_secs(if flyout_open { 2 } else { 60 })
     }
 
     /// Requests a background top-process refresh at most once per interval / while one is
@@ -3785,11 +3784,6 @@ impl WidgetRuntime {
                         .into_iter()
                         .map(|(index, _)| index)
                         .collect();
-                let cpu_total: f32 = ranked.iter().map(|(_, percent)| percent).sum();
-                // Processes have no power meter of their own: the cores' power is split by
-                // CPU time.
-                let core_watts = counters.as_ref().and_then(|c| c.cpu_watts);
-                let metered_gpu = counters.as_ref().filter(|c| c.gpu_power.is_some());
                 let top = processes
                     .iter()
                     .enumerate()
@@ -3800,10 +3794,6 @@ impl WidgetRuntime {
                         cpu_percent: cpu_percent.get(&index).copied(),
                         gpu_percent: process.gpu_percent,
                         gpu_bytes: counters.as_ref().map(|c| c.gpu_bytes(&process.pids) as u64),
-                        cpu_watts: core_watts
-                            .zip(cpu_percent.get(&index))
-                            .map(|(watts, percent)| watts as f32 * percent / cpu_total),
-                        gpu_watts: metered_gpu.map(|c| c.gpu_watts(&process.pids) as f32),
                     })
                     .collect();
                 if let Ok(mut guard) = shared.lock() {

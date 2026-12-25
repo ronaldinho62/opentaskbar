@@ -258,9 +258,6 @@ pub struct TopProcessRow {
     pub gpu_percent: Option<f32>,
     /// Graphics memory resident on the adapter.
     pub gpu_bytes: Option<u64>,
-    /// Estimated shares of the CPU core and NVIDIA board power, where they are metered.
-    pub cpu_watts: Option<f32>,
-    pub gpu_watts: Option<f32>,
 }
 
 /// Cached busiest-process row: display name, real executable icon, share of total CPU (%).
@@ -330,7 +327,7 @@ pub struct WidgetRuntime {
     pub stats_top_cpu: Arc<Mutex<Vec<TopCpuRow>>>,
     /// Sort column chosen in the Stats flyout process table header.
     pub stats_process_sort: StatsProcessSort,
-    /// GPU and energy counters of the process table; replaced when its flyout closes.
+    /// GPU counters of the process table; replaced when its flyout closes.
     pub stats_usage: Arc<Mutex<telemetry::UsageSampler>>,
     pub stats_cpu_baseline: Arc<Mutex<Option<CpuTimeBaseline>>>,
     /// Last time the expanded island Stats card was built; keeps the sweep at 5 s while shown.

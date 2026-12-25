@@ -2772,16 +2772,7 @@ impl WidgetRuntime {
                 flyout::set_next_live_update_handle(Some(live_handle));
                 self.ensure_system_info_async();
                 self.invalidate_top_processes();
-                let reduced_motion = !resolve_motion_policy(
-                    settings.animations_enabled,
-                    settings.focus_mode,
-                    opentaskbar_platform::win32_helpers::client_area_animations_enabled(),
-                )
-                .allows_motion();
-                let mut session = StatsFlyoutSession::new(reduced_motion, self.stats_process_sort);
-                if session.paused {
-                    session.frozen_samples = Some(self.active_stats_samples(session.active_tab));
-                }
+                let mut session = StatsFlyoutSession::new(self.stats_process_sort);
                 let init = self.build_stats_spec_with_session(&session, settings, is_dark);
                 show_live!("stats", init, |ev| {
                     let is_update = matches!(ev, LiveEvent::Update);
