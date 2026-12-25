@@ -50,6 +50,16 @@ fn parse_state_masks_and_rejects_invalid_values() {
 }
 
 #[test]
+fn auto_hide_left_by_an_unfinished_restore_is_not_adopted() {
+    // Sign-out cut the restore short: the user's bar was not auto-hiding.
+    assert_eq!(resolve_state(0, true, 1), 0);
+    assert_eq!(resolve_state(2, true, 3), 2);
+    // The user's own auto-hide stays, and so does turning it off meanwhile.
+    assert_eq!(resolve_state(1, true, 1), 1);
+    assert_eq!(resolve_state(1, true, 0), 0);
+}
+
+#[test]
 fn journal_writes_a_single_masked_line_without_newline() {
     let path = test_path("format");
     let _ = fs::remove_file(&path);

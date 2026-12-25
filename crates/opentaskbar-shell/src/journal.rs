@@ -12,6 +12,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use windows_sys::Win32::UI::Shell::ABS_AUTOHIDE;
+
 /// `ABS_AUTOHIDE | ABS_ALWAYSONTOP` — `SupportedTaskbarState`.
 pub const SUPPORTED_STATE_MASK: u32 = 0x03;
 /// A missing/damaged journal must restore a *visible* taskbar, never a guessed hidden state.
@@ -137,10 +139,17 @@ pub fn read_state_valid() -> Option<u32> {
 /// `ForceRestore` stale-journal rule: when the taskbar is already visible
 /// with a *different* state, the journal belongs to a previous session and
 /// must be ignored instead of overwriting the user's current state.
+///
+/// The exception is the journal state plus auto-hide: a replacement sets exactly
+/// that itself, and Explorer keeps it across a sign-out that cut the restore
+/// short. A journal that is still pending means nobody undid it, so adopting it
+/// would turn our own auto-hide into the user's permanent setting.
 #[must_use]
 pub const fn resolve_state(journal_state: u32, taskbar_visible: bool, current_state: u32) -> u32 {
-    if taskbar_visible && (current_state & SUPPORTED_STATE_MASK) != journal_state {
-        current_state & SUPPORTED_STATE_MASK
+    let current = current_state & SUPPORTED_STATE_MASK;
+    let left_by_replacement = current == journal_state | ABS_AUTOHIDE;
+    if taskbar_visible && !left_by_replacement {
+        current
     } else {
         journal_state & SUPPORTED_STATE_MASK
     }

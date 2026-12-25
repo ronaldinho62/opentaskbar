@@ -400,5 +400,7 @@ fn a_session_baseline_beats_the_dock_own_auto_hide() {
     assert_eq!(restore_target(None, Some(1), None, true), Some(1));
     assert_eq!(restore_target(None, Some(1), Some(0), true), Some(0));
     assert_eq!(restore_target(None, Some(1), Some(0), false), Some(1));
+    // The next process must undo the auto-hide its predecessor left behind.
+    assert_eq!(restore_target(None, Some(0), Some(1), true), Some(0));
     assert_eq!(restore_target(None, None, None, true), None);
 }
