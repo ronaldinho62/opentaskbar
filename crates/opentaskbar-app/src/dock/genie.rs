@@ -32,8 +32,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         GA_ROOTOWNER, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity,
         GetWindowPlacement, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-        SW_MINIMIZE, SW_RESTORE, SW_SHOWMAXIMIZED, ShowWindow, ShowWindowAsync, WDA_NONE,
-        WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
+        SW_MINIMIZE, SW_SHOWMAXIMIZED, ShowWindow, WDA_NONE, WINDOWPLACEMENT,
+        WPF_RESTORETOMAXIMIZED,
     },
 };
 
@@ -816,8 +816,7 @@ fn monitor_id_present(monitor_key: &str, current_ids: &[String]) -> bool {
 /// and the window is still minimized.
 fn release_hidden_window(hidden: HiddenWindow) {
     if hidden.live() && hidden.minimized() {
-        // SAFETY: the HWND/PID/class identity was just validated.
-        unsafe { ShowWindowAsync(hidden.hwnd as _, SW_RESTORE) };
+        super::tracker::restore_window_async(hidden.hwnd);
     }
 }
 
@@ -1114,8 +1113,9 @@ impl Window {
             && (!require_foreground || self.foreground_for_toggle(dock_hwnd, last_foreground))
         {
             // SAFETY: the HWND's process and current window state were just checked.
-            unsafe {
-                ShowWindow(self.hwnd().0, SW_MINIMIZE);
+            // Zero for a visible window means the synchronous request was refused.
+            if unsafe { ShowWindow(self.hwnd().0, SW_MINIMIZE) } == 0 {
+                super::tracker::minimize_window_async(self.hwnd);
             }
         }
     }

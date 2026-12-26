@@ -32,7 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, FindWindowExW, GWL_EXSTYLE, GWLP_USERDATA,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible, MB_ICONWARNING, MB_OK,
-    MessageBoxW, PostMessageW, SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
+    MessageBoxW, PostMessageW, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
     SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_APP, WM_CLOSE,
     WM_CONTEXTMENU, WM_USER, WS_EX_TOOLWINDOW,
 };
@@ -1668,15 +1668,16 @@ fn restore_app_window(hwnd: usize, pid: u32, path: &str, generation: usize) -> b
     // SAFETY: the handle was revalidated against the expected process. Async
     // restoration does not wait for a foreign app's window procedure.
     unsafe {
-        let show = if IsIconic(hwnd) != 0 {
-            SW_RESTORE
-        } else {
-            SW_SHOW
-        };
         request_window_foreground(
             IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0,
             GetForegroundWindow() == hwnd,
-            || ShowWindowAsync(hwnd, show) != 0,
+            || {
+                if IsIconic(hwnd) != 0 {
+                    super::tracker::restore_window_async(hwnd as usize)
+                } else {
+                    ShowWindowAsync(hwnd, SW_SHOW) != 0
+                }
+            },
             || SetForegroundWindow(hwnd) != 0,
         )
     }

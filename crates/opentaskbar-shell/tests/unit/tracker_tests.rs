@@ -80,6 +80,35 @@ fn close_request_reports_whether_the_message_was_posted() {
     assert!(close_window(window.0 as usize));
 }
 
+#[test]
+fn refused_show_requests_fall_back_to_the_matching_system_command() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+
+    // Untitled utility window cannot interfere with parallel app lookup tests.
+    let window = HiddenWindow::new(WS_EX_TOOLWINDOW, w!(""));
+    for command in [SC_RESTORE, SC_MINIMIZE] {
+        assert!(post_system_command(window.0 as usize, command));
+        // SAFETY: MSG is plain data and this thread owns the fixture window.
+        let message = unsafe {
+            let mut message: MSG = std::mem::zeroed();
+            let found = PeekMessageW(
+                &raw mut message,
+                window.0,
+                WM_SYSCOMMAND,
+                WM_SYSCOMMAND,
+                PM_REMOVE,
+            );
+            assert_ne!(found, 0);
+            message
+        };
+        assert_eq!(message.wParam, command as usize);
+    }
+    let stale = window.0 as usize;
+    drop(window);
+    assert!(!restore_window_async(stale));
+    assert!(!minimize_window_async(stale));
+}
+
 /// Steam's real VGUI frame: a titled popup with a system menu, kept hidden.
 fn steam_vgui_frame() -> HiddenWindow {
     unsafe extern "system" fn wndproc(

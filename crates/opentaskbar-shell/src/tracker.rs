@@ -30,8 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
+    IsWindowVisible, PostMessageW, SC_MINIMIZE, SC_RESTORE, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_SYSMENU,
 };
 use windows_sys::core::BOOL;
 
@@ -1406,6 +1407,27 @@ pub enum Activation {
     Foreground,
 }
 
+/// Requests a restore without waiting for the target application.
+pub fn restore_window_async(hwnd: usize) -> bool {
+    // SAFETY: Win32 validates the handle and the request is asynchronous.
+    let accepted = unsafe { ShowWindowAsync(hwnd as HWND, SW_RESTORE) != 0 };
+    accepted || post_system_command(hwnd, SC_RESTORE)
+}
+
+/// Requests a minimize without waiting for the target application.
+pub fn minimize_window_async(hwnd: usize) -> bool {
+    // SAFETY: Win32 validates the handle and the request is asynchronous.
+    let accepted = unsafe { ShowWindowAsync(hwnd as HWND, SW_MINIMIZE) != 0 };
+    accepted || post_system_command(hwnd, SC_MINIMIZE)
+}
+
+/// UIPI rejects `ShowWindow` requests for elevated windows such as Task Manager
+/// but lets their system commands through, as if picked from the title bar.
+fn post_system_command(hwnd: usize, command: u32) -> bool {
+    // SAFETY: posted asynchronously; the parameters carry no pointers.
+    unsafe { PostMessageW(hwnd as HWND, WM_SYSCOMMAND, command as usize, 0) != 0 }
+}
+
 fn request_activation(hwnd: HWND) -> Activation {
     // SAFETY: HWNDs are opaque. Never join foreign input queues or replace
     // the focused child selected by the target application's message loop.
@@ -1413,7 +1435,7 @@ fn request_activation(hwnd: HWND) -> Activation {
         if hwnd.is_null() || IsWindow(hwnd) == 0 {
             return Activation::Stale;
         }
-        let restoring = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+        let restoring = IsIconic(hwnd) != 0 && restore_window_async(hwnd as usize);
         let accepted = SetForegroundWindow(hwnd) != 0;
         let foreground = GetForegroundWindow();
         if foreground == hwnd
@@ -1618,8 +1640,7 @@ pub fn execute_window_intent(intent: WindowIntent) -> bool {
             if !identity_matches(hwnd, pid) {
                 return false;
             }
-            // SAFETY: the HWND/PID identity was checked immediately above.
-            unsafe { ShowWindowAsync(hwnd as HWND, SW_MINIMIZE) };
+            minimize_window_async(hwnd);
             true
         }
     }
