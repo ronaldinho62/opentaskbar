@@ -336,15 +336,19 @@ fn dump_service_panels(dir: &std::path::Path) {
         wind_kmh_val: Some(7.0),
         today_hi_c: Some(9.0),
         today_lo_c: Some(1.0),
-        forecast_days: ["Çarşamba", "Perşembe", "Cuma"]
+        forecast_days: ["Yarın", "Pzt", "Sal", "Çar", "Per"]
             .map(|d| (d.to_owned(), String::new(), String::new()))
             .to_vec(),
         forecast_hi_lo_c: vec![
             (Some(6.0), Some(1.0)),
             (Some(8.0), Some(0.0)),
             (Some(11.0), Some(2.0)),
+            (Some(10.0), Some(6.0)),
+            (Some(7.0), Some(5.0)),
         ],
         forecast_kinds: vec![
+            telemetry::WeatherKind::Rain,
+            telemetry::WeatherKind::Rain,
             telemetry::WeatherKind::Cloudy,
             telemetry::WeatherKind::Clear,
             telemetry::WeatherKind::Cloudy,

@@ -197,6 +197,8 @@ pub(crate) const COMMIT_INSET: f32 = 16.0;
 pub(crate) const COMMIT_LINE_HEIGHT: f32 = 21.7;
 pub(crate) const MAIL_HEADER_HEIGHT: f32 = 67.6;
 pub(crate) const BUTTON_HEIGHT: f32 = 38.3;
+/// One daily forecast row: a 22 DIP glyph with 7 DIP above and below.
+pub(crate) const WEATHER_DAY_HEIGHT: f32 = 36.0;
 
 fn menu_height(select: &GallerySelect) -> f32 {
     if select.open {
@@ -275,7 +277,7 @@ pub(crate) fn item_height_px(item: &GalleryItem, dpi: f32, content_w: i32) -> i3
         GalleryItem::Button { .. } => s(BUTTON_HEIGHT),
         GalleryItem::WeatherNow { .. } => s(59.5),
         GalleryItem::WeatherStats(_) => s(74.6),
-        GalleryItem::WeatherDays(rows) => s(46.0 * rows.len() as f32),
+        GalleryItem::WeatherDays(rows) => s(WEATHER_DAY_HEIGHT * rows.len() as f32),
         GalleryItem::Message(text) => {
             let rows = wrapped_text_rows_for(text, dpi, content_w, 14.0, 0.0).clamp(1, 8);
             s(rows as f32 * LINE_HEIGHT)

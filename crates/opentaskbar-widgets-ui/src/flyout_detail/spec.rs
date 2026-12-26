@@ -31,6 +31,8 @@ pub(crate) fn gallery_spec(surface: GallerySurface, width_dips: f32) -> FlyoutSp
 
 pub(crate) const ANALYTICS_SELECT_ID: u32 = 30;
 const ANALYTICS_OPTION_ID_BASE: u32 = 31;
+/// Upcoming days listed in the weather flyout.
+const WEATHER_FLYOUT_DAYS: usize = 5;
 const ANALYTICS_BAR_ID_BASE: u32 = 200;
 
 /// Selector state of an open analytics flyout.
@@ -704,7 +706,7 @@ impl WidgetRuntime {
         let days: Vec<(u16, String, String)> = snap
             .forecast_days
             .iter()
-            .take(3)
+            .take(WEATHER_FLYOUT_DAYS)
             .enumerate()
             .map(|(i, (day, _condition, high_low))| {
                 let kind = snap
@@ -746,13 +748,13 @@ impl WidgetRuntime {
                 ),
                 (loc::t(loc::Key::WeatherWind).to_owned(), dash_or(&wind)),
             ]),
-            if days.is_empty() { tail } else { 8.0 },
+            if days.is_empty() { tail } else { 13.0 },
         ));
         if !days.is_empty() {
-            // The day list sits 8 DIP into the surrounding spacing on both sides.
+            // The day list sits 3 DIP into the surrounding spacing on both sides.
             spec.blocks.push(gallery(
                 GalleryItem::WeatherDays(days),
-                if state_follows { 8.0 } else { -8.0 },
+                if state_follows { 13.0 } else { -3.0 },
             ));
         }
         if snap.temp_c.is_empty() {

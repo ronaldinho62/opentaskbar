@@ -2975,6 +2975,22 @@ fn markets_widget_is_retired_from_catalog() {
 }
 
 #[test]
+fn weather_flyout_lists_at_most_five_upcoming_days() {
+    let settings = DockSettings::default();
+    for (available, shown) in [(3, 3), (5, 5), (6, 5)] {
+        let cache = telemetry::WeatherCache {
+            forecast_days: vec![(String::new(), String::new(), String::new()); available],
+            ..telemetry::WeatherCache::default()
+        };
+        let spec = WidgetRuntime::weather_spec(&cache, &settings, true);
+        assert!(
+            gallery_items(&spec)
+                .any(|item| matches!(item, GalleryItem::WeatherDays(rows) if rows.len() == shown))
+        );
+    }
+}
+
+#[test]
 fn weather_flyout_uses_the_gallery_surface_in_every_theme() {
     let settings = DockSettings::default();
     let cache = telemetry::WeatherCache {
