@@ -39,10 +39,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM,
     HWND_BROADCAST, HWND_TOPMOST, KillTimer, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, RemovePropW, SC_TASKLIST, SMTO_ABORTIFHUNG,
-    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SendNotifyMessageW,
-    SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW, WM_COPYDATA, WM_DESTROY,
-    WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageTimeoutW,
+    SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, UnregisterClassW,
+    WINDOWPOS, WM_COPYDATA, WM_DESTROY, WM_SYSCOMMAND, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::{
@@ -623,6 +623,15 @@ fn forward_desktop_gesture(gesture: DesktopGesture) -> LRESULT {
     result as LRESULT
 }
 
+/// Drops requests to show the spy. Games and tools that toggle the taskbar show
+/// the first `Shell_TrayWnd` they find, which is this window. Once visible, the
+/// unpainted topmost spy covers the dock and swallows every click on it.
+fn keep_hidden(pos: &mut WINDOWPOS) {
+    if pos.flags & SWP_SHOWWINDOW != 0 {
+        pos.flags = (pos.flags & !SWP_SHOWWINDOW) | SWP_NOACTIVATE;
+    }
+}
+
 unsafe extern "system" fn spy_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -786,6 +795,12 @@ unsafe extern "system" fn spy_wnd_proc(
     }
 
     match msg {
+        WM_WINDOWPOSCHANGING if lparam != 0 => {
+            // SAFETY: `lparam` is a valid, writable `WINDOWPOS` for the duration
+            // of `WM_WINDOWPOSCHANGING`.
+            keep_hidden(unsafe { &mut *(lparam as *mut WINDOWPOS) });
+            0
+        }
         WM_TIMER if wparam == TIMER_STARTUP_CHECK => {
             // SAFETY: cancel before changing cadence or ending the startup window.
             unsafe { KillTimer(hwnd, TIMER_STARTUP_CHECK) };

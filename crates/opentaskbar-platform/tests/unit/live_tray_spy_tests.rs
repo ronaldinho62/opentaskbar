@@ -58,3 +58,67 @@ fn tray_process_path_reuses_the_live_owner_handle() {
 fn unknown_tray_owner_has_no_process_path() {
     assert!(tray_process_image_path(0).bytes().next().is_none());
 }
+
+#[test]
+fn spy_window_stays_hidden_when_another_program_shows_the_taskbar() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetWindowRect, HWND_TOPMOST, IsWindowVisible,
+        RegisterClassExW, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNA, SW_SHOWNOACTIVATE,
+        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, UnregisterClassW,
+        WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    // A private class name: a second `Shell_TrayWnd` would disturb the live shell.
+    let class = super::wide("OpenTaskbarSpyVisibilityTest");
+    // SAFETY: registers, drives and destroys a window owned by this test thread.
+    unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(super::spy_wnd_proc),
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        assert_ne!(RegisterClassExW(&raw const wc), 0);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+
+        for command in [
+            SW_SHOW,
+            SW_SHOWNA,
+            SW_SHOWNOACTIVATE,
+            SW_SHOWNORMAL,
+            SW_RESTORE,
+            SW_SHOWMAXIMIZED,
+        ] {
+            ShowWindow(hwnd, command);
+            assert_eq!(IsWindowVisible(hwnd), 0, "ShowWindow({command})");
+        }
+
+        // Moving still works, so the spy keeps mirroring Explorer's taskbar.
+        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        assert_ne!(SetWindowPos(hwnd, HWND_TOPMOST, 5, 6, 70, 8, flags), 0);
+        assert_eq!(IsWindowVisible(hwnd), 0, "SetWindowPos(SWP_SHOWWINDOW)");
+        let mut rect = std::mem::zeroed();
+        assert_ne!(GetWindowRect(hwnd, &raw mut rect), 0);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (5, 6, 75, 14)
+        );
+
+        DestroyWindow(hwnd);
+        UnregisterClassW(class.as_ptr(), std::ptr::null_mut());
+    }
+}
