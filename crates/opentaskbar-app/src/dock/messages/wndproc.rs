@@ -1769,7 +1769,7 @@ unsafe extern "system" fn dock_wnd_proc(
             if state.widget_drag.is_some_and(|d| d.active) {
                 return 0;
             }
-            // A hidden or fullscreen-covered dock parks the timer instead of
+            // A hidden dock parks the timer instead of
             // repainting chips nobody can see.
             if state.widget_anim_gate_open()
                 && state.widget_anim_wanted()
@@ -3935,11 +3935,7 @@ impl DockState {
         }
         if !self.clock_hand_motion_enabled() {
             self.widget_visuals[index].clock_hand.finish();
-            if !self.is_suspended()
-                && !self.target_hidden
-                && !self.fullscreen_on_own_monitor
-                && self.paint_dock_widget_chip(index)
-            {
+            if !self.is_suspended() && !self.target_hidden && self.paint_dock_widget_chip(index) {
                 self.dcomp.commit_if_dirty();
             }
             return;

@@ -5743,7 +5743,7 @@ fn the_seconds_timer_aims_just_past_the_next_second() {
 }
 
 #[test]
-fn widget_animation_pauses_while_the_dock_is_hidden_covered_or_suspended() {
+fn widget_updates_pause_only_while_the_dock_is_hidden_or_suspended() {
     // Visible dock: animate.
     assert!(visual::widget_anim_gate_open(false, false, 0.0, false));
     // A hide in progress still shows the chips until it has (nearly) finished.
@@ -5752,9 +5752,15 @@ fn widget_animation_pauses_while_the_dock_is_hidden_covered_or_suspended() {
     assert!(!visual::widget_anim_gate_open(false, true, 1.0, false));
     // Revealing again re-opens the gate immediately, whatever the progress.
     assert!(visual::widget_anim_gate_open(false, false, 1.0, false));
-    // Fullscreen app on this monitor, or a locked session / display off.
-    assert!(!visual::widget_anim_gate_open(false, false, 0.0, true));
+    // A fullscreen app on this monitor hides the dock at once, without the tuck.
+    assert!(!visual::widget_anim_gate_open(false, true, 0.0, true));
+    assert!(!visual::widget_anim_gate_open(false, true, 1.0, true));
+    // The Win key revealed the dock over that app: the widgets must keep updating.
+    assert!(visual::widget_anim_gate_open(false, false, 0.0, true));
+    assert!(visual::widget_anim_gate_open(false, false, 1.0, true));
+    // Locked session / display off.
     assert!(!visual::widget_anim_gate_open(true, false, 0.0, false));
+    assert!(!visual::widget_anim_gate_open(true, false, 0.0, true));
 }
 
 #[test]

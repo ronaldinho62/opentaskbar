@@ -53,7 +53,7 @@ impl DockState {
     }
 
     /// Whether widget animation may run: never while suspended, while the dock has
-    /// finished hiding, or while a fullscreen app covers its monitor.
+    /// finished hiding, or while a fullscreen app keeps it hidden.
     pub(crate) fn widget_anim_gate_open(&self) -> bool {
         widget_anim_gate_open(
             self.is_suspended(),
@@ -1855,11 +1855,7 @@ impl DockState {
     /// seconds clock is shown or the dock is not visible.
     pub(crate) fn sync_clock_second_timer(&mut self) {
         let source = super::wake_scheduler::WakeSource::ClockSecond;
-        if self.is_suspended()
-            || self.target_hidden
-            || self.fullscreen_on_own_monitor
-            || self.per_second_chip_indices().is_empty()
-        {
+        if self.is_suspended() || self.target_hidden || self.per_second_chip_indices().is_empty() {
             self.wakes.cancel(source);
             self.wakes
                 .cancel(super::wake_scheduler::WakeSource::ClockHand);
@@ -1999,12 +1995,9 @@ impl DockState {
     }
 
     /// Whether the analog clock second hand may glide between seconds.
-    /// Gated on horizontal layout, motion settings, visibility and fullscreen cover.
+    /// Gated on horizontal layout, motion settings and visibility.
     pub(crate) fn clock_hand_motion_enabled(&self) -> bool {
-        self.awake_motion_enabled()
-            && !self.is_suspended()
-            && !self.target_hidden
-            && !self.fullscreen_on_own_monitor
+        self.awake_motion_enabled() && !self.is_suspended() && !self.target_hidden
     }
 
     /// Lazily registers or tears down OS power-setting notifications strictly while
@@ -2472,14 +2465,15 @@ pub(super) const MEDIA_PROGRESS_TICK_MS: u32 = 250;
 
 /// Widget animation only runs while some of the dock is on screen: not while the
 /// session is locked or the display is off, not once a hide has (nearly) finished,
-/// and not while a fullscreen app covers this dock's monitor.
+/// and not while a fullscreen app keeps this dock hidden (that hide is immediate).
+/// The Win key can reveal the dock over a fullscreen app; its widgets then run normally.
 pub(super) fn widget_anim_gate_open(
     suspended: bool,
     target_hidden: bool,
     hide_progress: f32,
     fullscreen_on_own_monitor: bool,
 ) -> bool {
-    !(suspended || fullscreen_on_own_monitor || (target_hidden && hide_progress >= 0.98))
+    !(suspended || (target_hidden && (fullscreen_on_own_monitor || hide_progress >= 0.98)))
 }
 
 /// A light strip, or a secondary dock with secondary widgets turned off, renders
