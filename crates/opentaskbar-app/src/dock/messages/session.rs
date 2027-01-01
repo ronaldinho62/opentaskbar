@@ -12,7 +12,7 @@ impl DockState {
         let start_hwnd = crate::platform::start_menu_state::start_window();
         self.flyout_focus_return = restore_target_for_press(foreground, start_hwnd, self.hwnd);
         self.start_restore_hwnd = self.flyout_focus_return;
-        self.pressed_shell_start_was_open = crate::platform::start_menu_state::is_open();
+        self.pressed_shell_start_was_open = false;
         self.keyboard_focus = None;
         self.keyboard_hovered_app = None;
         // Refresh The cached Start window without walking windows here:

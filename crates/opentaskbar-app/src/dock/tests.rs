@@ -494,6 +494,18 @@ fn every_shell_flyout_open_path_posts_the_anchor_request() {
 }
 
 #[test]
+fn start_press_snapshot_serves_only_the_click_that_took_it() {
+    let mut snapshot = true;
+    assert!(take_start_press_snapshot(&mut snapshot, false));
+    assert!(!take_start_press_snapshot(&mut snapshot, false));
+
+    // A snapshot left by a button press must not turn a Win tap into a close.
+    snapshot = true;
+    assert!(!take_start_press_snapshot(&mut snapshot, true));
+    assert!(!snapshot);
+}
+
+#[test]
 fn start_toggle_debounces_rapid_double_clicks() {
     let now = Instant::now();
     assert!(start_toggle_allowed(None, now));

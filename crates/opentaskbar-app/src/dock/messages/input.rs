@@ -1103,24 +1103,23 @@ impl DockState {
     /// opened through the shell (`SC_TASKLIST`) and anchored by `on_opened`.
     pub(crate) fn toggle_start_menu(&mut self, from_winkey: bool) {
         use crate::platform::start_menu_state;
+        let button_found_open =
+            take_start_press_snapshot(&mut self.pressed_shell_start_was_open, from_winkey);
         // The Windows key always means Start itself; the Launcher remap is a
         // Start-*button* preference and must not hijack the keyboard path.
         if !from_winkey && self.settings.start_action == StartButtonAction::Launcher {
-            self.pressed_shell_start_was_open = false;
             self.toggle_search_menu();
             return;
         }
         let now = Instant::now();
         if !start_toggle_allowed(self.start_toggle_last, now) {
-            self.pressed_shell_start_was_open = false;
             return;
         }
         self.start_toggle_last = Some(now);
         // The was_open_at_press folds a cloak that landed immediately before
         // the click into the down snapshot; a live re-query here would turn a
         // dismiss into a reopen after the cloak.
-        let was_open =
-            self.pressed_shell_start_was_open || start_menu_state::was_open_at_press(now);
+        let was_open = button_found_open || start_menu_state::was_open_at_press(now);
         if was_open {
             // Prefer the live visible Start HWND over a cached auxiliary handle
             // from cloak hooks so Win11 actually receives the dismiss ESC.
@@ -1174,7 +1173,6 @@ impl DockState {
         // back to VK_LWIN internally - a second chord here would toggle it
         // straight back closed.
         let _ = opentaskbar_shell::flyout_reposition::open_start_via_syscommand(self.hwnd);
-        self.pressed_shell_start_was_open = false;
     }
 
     fn finish_widget_surface_transfer(&mut self) -> bool {

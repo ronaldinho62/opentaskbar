@@ -52,6 +52,14 @@ pub fn start_toggle_allowed(last_toggle: Option<Instant>, now: Instant) -> bool 
     last_toggle.is_none_or(|last| now.saturating_duration_since(last) >= START_TOGGLE_DEBOUNCE)
 }
 
+/// Consumes the "Start was open" snapshot of a Start button press. It belongs
+/// to that one click: left behind after a dismiss, it made every later Windows
+/// key tap close an already closed Start menu. A Windows key tap has no button
+/// press of its own, so it never reads the snapshot.
+pub const fn take_start_press_snapshot(snapshot: &mut bool, from_winkey: bool) -> bool {
+    std::mem::replace(snapshot, false) && !from_winkey
+}
+
 pub fn loword_i16(v: isize) -> f32 {
     (v as u32 & 0xffff) as i16 as f32
 }
